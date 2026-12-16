@@ -82,7 +82,8 @@ final class SpeedSettingsTests: XCTestCase {
             func run(_ graph: String, inputs: [String: Tensor]) throws -> [NamedTensor] {
                 let z = inputs["latent"]!.floats
                 let int8 = graph == "light8"
-                Thread.sleep(forTimeInterval: int8 ? 0.002 * slow : 0.002)
+                // 20 ms so that timer jitter on a busy machine stays small next to the 10% speed gate
+                Thread.sleep(forTimeInterval: int8 ? 0.02 * slow : 0.02)
                 return [NamedTensor(name: "audio", tensor: .float(z.map { int8 ? $0 * (1 + noise) : $0 }, [z.count]))]
             }
             func release(_ graph: String) {}

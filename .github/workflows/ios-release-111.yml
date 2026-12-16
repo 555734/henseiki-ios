@@ -1,4 +1,5 @@
 name: iOS release 1.0 (111) (sign + upload to App Store Connect)
+# Runs on pushes that change this file.
 
 # Signs with Apple's cloud-managed signing, using an App Store Connect API key, and uploads the build.
 # Needs three repository secrets: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (the .p8 file contents).
