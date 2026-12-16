@@ -8,14 +8,8 @@ struct RootView: View {
 
     var body: some View {
         NavigationStack {
-            HomeView(showPlayer: $showPlayer)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .principal) { Wordmark() }
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button { showSettings = true } label: { Text("設定").foregroundColor(Palette.ink) }
-                    }
-                }
+            HomeView(showPlayer: $showPlayer, showSettings: $showSettings)
+                .toolbar(.hidden, for: .navigationBar)
         }
         .tint(Palette.primary)
         .sheet(isPresented: $showSettings) { NavigationStack { SettingsView() }.tint(Palette.primary) }
@@ -27,7 +21,7 @@ struct RootView: View {
 struct Wordmark: View {
     var body: some View {
         (Text("超すご変声").foregroundColor(Palette.ink) + Text("機くん").foregroundColor(Palette.primary))
-            .font(.system(size: 20, weight: .bold))
+            .font(.system(size: 24, weight: .bold))
     }
 }
 

@@ -57,6 +57,14 @@ and asks again before the first recording.
 * Original decoder only: no "speed first" light decoder, no mode switch. Speed on iPhone is unmeasured.
 * One model (MF mixed8, about 1.1 GB, downloaded once from the same public release as Android). No legacy model, no RF.
 * No "additional training" export/import screen, and no reuse cache for generated audio.
+* No lyrics-style view of the sentence being generated (Android shows the read text like song lyrics, the current sentence
+  enlarged and highlighted, added 2026-12-08); iOS shows only the progress message.
+* No same-weight FP32 copies or speaker K/V reuse (Android adds them after measuring them faster on the device, added
+  2026-12-08; `docs/LOSSLESS_SPEEDUP_2026-12-08.md`); iOS runs the original graphs for every sentence.
+* No measured CPU assignment or parallel work (Android, added 2026-12-09, same document section 6: a one-time on-device
+  search of thread count, pinning to the fastest cores and spinning for the voice generation and the decoder, then
+  decoding chunks two at a time and generating the next sentence during the decode, each used only with bit-identical
+  output); iOS runs one sentence after another with a fixed 2 threads (`AppModel` / `OrtRunner`).
 * Everything else is the same: free-talk or six-line voice registration, audio-file import, several voices with one-tap switching,
   text-file import (txt/md/html, auto charset), full-screen player with background playback, save to Files, share,
   terms and privacy policy, delete-all-data.

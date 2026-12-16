@@ -5,6 +5,8 @@ options:
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
+  # Microsoft removed its ONNX Runtime Swift package; fetch the official framework from NuGet first.
+  preGenCommand: scripts/fetch_onnxruntime.sh
 settings:
   base:
     SWIFT_VERSION: "5.9"
@@ -15,9 +17,6 @@ settings:
 packages:
   VoiceCloneCore:
     path: .
-  OnnxRuntime:
-    url: https://github.com/microsoft/onnxruntime-swift-package-manager
-    from: 1.20.0
 targets:
   VoiceClone:
     type: application
@@ -31,11 +30,18 @@ targets:
       - path: ../android/app/src/main/assets/model-attribution.json
         buildPhase: resources
         group: App/Resources
+      # speed-first: the light decoder (the same file as the Android app's) and the 8-bit rewrites, checked by pins
+      - path: ../android/app/src/main/assets/light_decoder.onnx
+        buildPhase: resources
+        group: App/Resources
+      - path: Resources/Int8
+        type: group
+        buildPhase: resources
+        excludes: ["README.md"]
     dependencies:
       - package: VoiceCloneCore
         product: VoiceCloneCore
-      - package: OnnxRuntime
-        product: onnxruntime
+      - framework: Vendor/onnxruntime.xcframework
         embed: false
     settings:
       base:
@@ -45,6 +51,9 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_BITCODE: NO
         GENERATE_INFOPLIST_FILE: NO
+        SWIFT_OBJC_BRIDGING_HEADER: App/VoiceClone-Bridging-Header.h
+        # the ONNX Runtime framework is a static C++ library (its Core ML part uses SQLite and zlib)
+        OTHER_LDFLAGS: ["-lc++", "-lsqlite3", "-lz", "-weak_framework", "CoreML"]
     info:
       path: App/Info.plist
       properties:

@@ -9,22 +9,36 @@ struct SettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("設定").font(.system(size: 32, weight: .bold)).foregroundColor(Palette.ink).padding(.top, 4)
                 Card {
-                    Text("モデル").font(.system(size: 16, weight: .medium)).foregroundColor(Palette.ink)
+                    Text("動作モード").font(.system(size: 16, weight: .bold)).foregroundColor(Palette.ink)
+                    modeOption(speed: true, title: "速さ優先", detail: "話し始めが速い")
+                    modeOption(speed: false, title: "質優先", detail: "本人に近い・遅め")
+                    if model.modelReady {
+                        Text(model.settingsLine).font(.system(size: 13)).foregroundColor(Palette.muted).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Card {
+                    Text("声").font(.system(size: 16, weight: .bold)).foregroundColor(Palette.ink)
+                    Text(model.voiceReady ? "使用中：\(model.activeVoiceName)" : "まだ声が登録されていません").font(.system(size: 14)).foregroundColor(Palette.muted)
+                    NavigationLink { VoiceView() } label: { Text("声を追加する") }.buttonStyle(PillButtonStyle()).disabled(model.isBusy || !model.modelReady)
+                }
+                Card {
+                    Text("モデル").font(.system(size: 16, weight: .bold)).foregroundColor(Palette.ink)
                     Text(model.modelReady ? "標準・軽量：準備済み。ダウンロードは二度と必要ありません。" : "モデルはまだ準備されていません。ホーム画面から始められます。")
                         .font(.system(size: 14)).foregroundColor(Palette.muted)
                 }
                 Card {
-                    Text("規約・ライセンス").font(.system(size: 16, weight: .medium)).foregroundColor(Palette.ink)
-                    NavigationLink { DocumentView(title: "利用規約", text: LegalTexts.terms) } label: { Text("利用規約") }.buttonStyle(PillButtonStyle())
-                    NavigationLink { DocumentView(title: "プライバシーポリシー", text: LegalTexts.privacy) } label: { Text("プライバシーポリシー") }.buttonStyle(PillButtonStyle())
-                    NavigationLink { DocumentView(title: "ライセンス・出典", text: Self.licenseText()) } label: { Text("ライセンス・出典") }.buttonStyle(PillButtonStyle())
+                    Text("規約・ライセンス").font(.system(size: 16, weight: .bold)).foregroundColor(Palette.ink)
+                    NavigationLink { DocumentView(title: "利用規約", text: LegalTexts.terms) } label: { Text("利用規約") }.buttonStyle(PillButtonStyle(.white))
+                    NavigationLink { DocumentView(title: "プライバシーポリシー", text: LegalTexts.privacy) } label: { Text("プライバシーポリシー") }.buttonStyle(PillButtonStyle(.white))
+                    NavigationLink { DocumentView(title: "ライセンス・出典", text: Self.licenseText()) } label: { Text("ライセンス・出典") }.buttonStyle(PillButtonStyle(.white))
                     Text("VoiceClone \(Self.version)").font(.system(size: 13)).foregroundColor(Palette.muted)
                     if !AppPaths.contact.isEmpty { Text("お問い合わせ：\(AppPaths.contact)").font(.system(size: 13)).foregroundColor(Palette.muted) }
                 }
                 Card {
-                    Text("データの管理").font(.system(size: 16, weight: .medium)).foregroundColor(Palette.ink)
+                    Text("データの管理").font(.system(size: 16, weight: .bold)).foregroundColor(Palette.ink)
                     Button("録音・声・生成音声をすべて削除") { confirmDeleteData = true }.buttonStyle(PillButtonStyle()).disabled(model.isBusy)
                     Button("モデルを削除") { confirmDeleteModel = true }.buttonStyle(PillButtonStyle()).disabled(model.isBusy || !model.modelReady)
                 }
@@ -32,7 +46,6 @@ struct SettingsView: View {
             .padding(20)
         }
         .background(Color.white.ignoresSafeArea())
-        .navigationTitle("設定")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("閉じる") { dismiss() } } }
         .confirmationDialog("録音・声・生成音声をすべて削除しますか？", isPresented: $confirmDeleteData, titleVisibility: .visible) {
@@ -43,6 +56,25 @@ struct SettingsView: View {
             Button("削除", role: .destructive) { model.deleteModel() }
             Button("キャンセル", role: .cancel) {}
         } message: { Text("もう一度使うには、約1.1 GBのダウンロードが必要です。登録した声は残ります。") }
+    }
+
+    private func modeOption(speed: Bool, title: String, detail: String) -> some View {
+        let selected = model.speedFirst == speed
+        return Button { model.speedFirst = speed } label: {
+            HStack(spacing: 12) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle").font(.system(size: 22)).foregroundColor(selected ? Palette.primary : Palette.muted)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 16, weight: .bold)).foregroundColor(Palette.ink)
+                    Text(detail).font(.system(size: 13)).foregroundColor(Palette.muted)
+                }
+                Spacer()
+            }
+            .padding(16)
+            .background(RoundedRectangle(cornerRadius: 20).fill(selected ? Palette.pale : Color.white))
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(selected ? Palette.primary : Palette.border, lineWidth: selected ? 2 : 1))
+        }
+        .disabled(model.isBusy)
+        .accessibilityLabel("\(title)、\(detail)" + (selected ? "、選択中" : ""))
     }
 
     private static var version: String {

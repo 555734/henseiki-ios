@@ -29,6 +29,12 @@ public final class WavFileWriter {
         samples += audio.count
     }
 
+    /// Appends 16-bit little-endian PCM bytes as they are (used to copy unchanged parts of another WAV).
+    public func appendPCM(_ data: Data) {
+        handle.write(data)
+        samples += data.count / 2
+    }
+
     /// Fills in the header and closes the file. Safe to call twice.
     public func close() throws {
         if closed { return }

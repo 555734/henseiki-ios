@@ -23,10 +23,15 @@ public final class IrodoriEngine {
     private let tokenizer: UnigramTokenizer
     private let flow: FlowKind
     private let lowMemory: Bool
+    /// Speed-first: the distilled light decoder (graph "light_decoder") replaces the pack's DACVAE decoder.
+    public let lightDecoder: Bool
+    private var decoderGraph: String { lightDecoder ? IrodoriEngine.lightDecoderGraph : "dacvae_decode" }
     private var emptyCaption: (state: [Float], length: Int)?
 
-    public init(runner: GraphRunner, tokenizer: UnigramTokenizer, flow: FlowKind = .mf, lowMemory: Bool = false) {
-        self.runner = runner; self.tokenizer = tokenizer; self.flow = flow; self.lowMemory = lowMemory
+    public static let lightDecoderGraph = "light_decoder"
+
+    public init(runner: GraphRunner, tokenizer: UnigramTokenizer, flow: FlowKind = .mf, lowMemory: Bool = false, lightDecoder: Bool = false) {
+        self.runner = runner; self.tokenizer = tokenizer; self.flow = flow; self.lowMemory = lowMemory; self.lightDecoder = lightDecoder
     }
 
     public func cancel() { runner.cancel() }
@@ -98,12 +103,14 @@ public final class IrodoriEngine {
 
     /// Synthesises one sentence. Audio is delivered through [onAudio] chunk by chunk (first chunk 0.5–1 s, then 3 s) so
     /// playback can start before the whole sentence is decoded.
+    /// [stage] reports where the sentence is (as in the Android app: text, voice by flow step, wave by decoded audio).
     public func synth(voice: Voice, text: String, steps: Int? = nil, seed: Int64 = 0, cancelled: () -> Bool = { false },
-                      onAudio: ([Float]) throws -> Void) throws -> Stats {
+                      stage: (SynthesisStage, Double) -> Void = { _, _ in }, onAudio: ([Float]) throws -> Void) throws -> Stats {
         var stats = Stats()
         let started = Date()
         func ms(_ since: Date) -> Int { max(0, Int(Date().timeIntervalSince(since) * 1000)) }
         let steps = steps ?? (flow == .rf ? 40 : 4)
+        stage(.text, 0)
         let (caption, captionLength) = try captionState()
         let (textState, l) = try encodeText(TextPrep.normalize(text))
         done("text_encoder")
@@ -148,8 +155,12 @@ public final class IrodoriEngine {
         let initial = (0..<(frames * latentSize)).map { _ in Float(rng.nextGaussian()) }
         stats.contextMs = ms(contextStart)
         let ditStart = Date()
+        let ditRuns = Double(steps * bundles.count)
+        var ditDone = 0.0
+        stage(.voice, 0)
         let x = try FlowSampler.sample(initial: initial, steps: steps, flow: flow, cancelled: cancelled) { current, t, delta, kind in
             if cancelled() { throw EngineError.cancelled }
+            defer { ditDone += 1; stage(.voice, min(1, ditDone / ditRuns)) }
             var f = bundles[kind]!
             f["x_t"] = .float(current, [1, frames, latentSize]); f["t"] = .scalar(t); f["delta_t"] = .scalar(delta)
             guard let v = try self.runner.run("dit_step", inputs: f).first?.tensor.floats else { throw EngineError.message("dit_step の出力がありません") }
@@ -161,38 +172,43 @@ public final class IrodoriEngine {
         let keep = IrodoriEngine.flatteningPoint(x, frames: frames).map { $0 > 0 ? min(frames, $0) : frames } ?? frames
         let decodeStart = Date()
         var outputTime = 0
+        var decoded = 0
+        stage(.wave, 0)
         try decodeChunked(x, frames: frames, keep: keep) { audio in
+            decoded += audio.count
+            stage(.wave, min(1, Double(decoded) / Double(max(1, keep * hop))))
             if cancelled() { throw EngineError.cancelled }
             if stats.firstAudioMs == 0 { stats.firstAudioMs = max(1, ms(started)) }
             let before = Date()
             try onAudio(audio)
             outputTime += ms(before)
         }
-        done("dacvae_decode")
+        done(decoderGraph)
         stats.decodeMs = max(0, ms(decodeStart) - outputTime)
         return stats
     }
 
     /// Latent frames (25 per second) of the successive decode chunks. Overlapping chunks with 8 frames of context
-    /// reproduce a one-shot decode.
-    public static let chunkFrames = [25, 75]
+    /// reproduce a one-shot decode. The light decoder starts with a shorter chunk, so the first sound comes sooner.
+    public static func chunkFrames(light: Bool) -> [Int] { light ? [13, 25, 75] : [25, 75] }
 
     private func decodeChunked(_ z: [Float], frames: Int, keep: Int, out: ([Float]) throws -> Void) throws {
         let ctx = 8
         var st = 0
         var n = 0
-        var chunk = IrodoriEngine.chunkFrames[0]
+        let sizes = IrodoriEngine.chunkFrames(light: lightDecoder)
+        var chunk = sizes[0]
         while st < keep {
             let len = min(chunk, keep - st)
             let a = max(0, st - ctx)
             let b = min(frames, st + len + ctx)
             let piece = Array(z[(a * latentSize)..<(b * latentSize)])
-            let outputs = try runner.run("dacvae_decode", inputs: ["latent": .float(piece, [1, b - a, latentSize])])
-            guard let y = outputs.first?.tensor.floats else { throw EngineError.message("dacvae_decode の出力がありません") }
+            let outputs = try runner.run(decoderGraph, inputs: ["latent": .float(piece, [1, b - a, latentSize])])
+            guard let y = outputs.first?.tensor.floats else { throw EngineError.message("\(decoderGraph) の出力がありません") }
             try out(Array(y[((st - a) * hop)..<((st - a + len) * hop)]))
             st += len
             n += 1
-            chunk = IrodoriEngine.chunkFrames[min(n, IrodoriEngine.chunkFrames.count - 1)]
+            chunk = sizes[min(n, sizes.count - 1)]
         }
     }
 

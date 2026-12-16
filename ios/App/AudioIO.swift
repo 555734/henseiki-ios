@@ -52,7 +52,11 @@ final class PlaybackController: NSObject, ObservableObject, AVAudioPlayerDelegat
     @Published private(set) var position: TimeInterval = 0
     @Published private(set) var duration: TimeInterval = 0
     private var player: AVAudioPlayer?
+    private(set) var url: URL?
+    /// Called when playback pauses, stops or ends (where to resume the file next time): file, position, duration, ended.
+    var stopped: ((URL, TimeInterval, TimeInterval, Bool) -> Void)?
     private var timer: Timer?
+    private var ticks = 0
     private var title = "VoiceClone"
     private var commandsReady = false
 
@@ -60,6 +64,7 @@ final class PlaybackController: NSObject, ObservableObject, AVAudioPlayerDelegat
         stop()
         self.title = title
         let loaded = try AVAudioPlayer(contentsOf: url)
+        self.url = url
         loaded.delegate = self
         loaded.prepareToPlay()
         player = loaded
@@ -85,6 +90,8 @@ final class PlaybackController: NSObject, ObservableObject, AVAudioPlayerDelegat
             guard let self, let player = self.player else { return }
             self.position = player.currentTime
             self.publishNowPlaying()
+            self.ticks += 1
+            if self.ticks % 20 == 0, let url = self.url { self.stopped?(url, player.currentTime, player.duration, false) }
         }
         publishNowPlaying()
     }
@@ -94,6 +101,7 @@ final class PlaybackController: NSObject, ObservableObject, AVAudioPlayerDelegat
         isPlaying = false
         timer?.invalidate()
         publishNowPlaying()
+        if let url, let player { stopped?(url, player.currentTime, player.duration, false) }
     }
 
     func seek(to time: TimeInterval) {
@@ -107,6 +115,8 @@ final class PlaybackController: NSObject, ObservableObject, AVAudioPlayerDelegat
 
     func stop() {
         timer?.invalidate()
+        if let url, let player, player.isPlaying || player.currentTime > 0 { stopped?(url, player.currentTime, player.duration, false) }
+        url = nil
         player?.stop()
         player = nil
         isPlaying = false
@@ -117,6 +127,7 @@ final class PlaybackController: NSObject, ObservableObject, AVAudioPlayerDelegat
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         timer?.invalidate()
         isPlaying = false
+        if let url { stopped?(url, player.duration, player.duration, true) }
         position = 0
         player.currentTime = 0
         publishNowPlaying()

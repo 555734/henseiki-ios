@@ -34,7 +34,7 @@ final class FakeRunner: GraphRunner {
         case "dit_step":
             let x = inputs["x_t"]!
             return [NamedTensor(name: "v", tensor: .float(dit?(x) ?? [Float](repeating: 0, count: x.floats.count), x.shape))]
-        case "dacvae_decode":
+        case "dacvae_decode", "light_decoder":
             // audio sample k carries the first channel of its latent frame, so the stitching can be checked exactly
             let z = inputs["latent"]!
             let t = z.shape[1]
