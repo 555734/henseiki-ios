@@ -1,0 +1,22 @@
+name: iOS 1.0 (111) store prep (attach build, screenshots; no submission)
+on:
+  push:
+    branches: [release/ios-111]
+    paths: ['.github/workflows/asc-prepare-111.yml']
+permissions:
+  contents: read
+concurrency:
+  group: asc-6833313915
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q "PyJWT[crypto]==2.10.1"
+      - name: Attach build 111 and replace screenshots
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: python3 scripts/asc_prepare_111.py
