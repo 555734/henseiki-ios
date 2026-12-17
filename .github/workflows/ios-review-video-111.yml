@@ -1,5 +1,5 @@
 name: iOS 1.0 (111) review walkthrough video (simulator)
-# Runs on pushes that change this file. (run 9: simulator restarted after placing the voice file so Files indexes it; checks the picker closes; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
+# Runs on pushes that change this file. (run 10: team ID set so the simulator build carries an application identifier, which the file picker needs to hand files to the app; run 9: simulator restarted after placing the voice file so Files indexes it; checks the picker closes; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
 
 # Records the real app on an iOS Simulator for App Review: model download, voice registration from an
 # audio file, speech generation, player, voices and settings. Simulators record no audio track.
@@ -69,7 +69,10 @@ jobs:
         run: |
           cd ios
           xcodebuild build-for-testing -project VoiceClone.xcodeproj -scheme VoiceClone -configuration Release \
-            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= CODE_SIGNING_REQUIRED=YES CODE_SIGNING_ALLOWED=YES | tail -20
+            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=6TGM565HX8 PROVISIONING_PROFILE_SPECIFIER= CODE_SIGNING_REQUIRED=YES CODE_SIGNING_ALLOWED=YES | tail -20
+          find "$RUNNER_TEMP/dd" -name '*Entitlements-Simulated.plist' -path '*VoiceClone*' -exec sh -c 'echo "== $1"; cat "$1"' _ {} \;
+          app=$(find "$RUNNER_TEMP/dd/Build/Products" -maxdepth 2 -name 'VoiceClone.app' | head -1)
+          codesign -d --entitlements - "$app" 2>&1 | tail -20 || true
       - name: Record the walkthrough
         timeout-minutes: 35
         run: |
@@ -81,7 +84,7 @@ jobs:
           set +e
           TEST_RUNNER_DEMO_RECORDING=1 SIMCTL_CHILD_DEMO_RECORDING=1 xcodebuild test-without-building -project VoiceClone.xcodeproj -scheme VoiceClone \
             -configuration Release -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO \
-            -only-testing:VoiceCloneUITests/DemoRecordingTests CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= CODE_SIGNING_REQUIRED=YES CODE_SIGNING_ALLOWED=YES > "$RUNNER_TEMP/test.log" 2>&1
+            -only-testing:VoiceCloneUITests/DemoRecordingTests CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=6TGM565HX8 PROVISIONING_PROFILE_SPECIFIER= CODE_SIGNING_REQUIRED=YES CODE_SIGNING_ALLOWED=YES > "$RUNNER_TEMP/test.log" 2>&1
           status=$?
           set -e
           sleep 3
