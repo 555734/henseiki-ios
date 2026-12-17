@@ -20,6 +20,12 @@ final class DemoRecordingTests: XCTestCase {
 
     private func log(_ message: String) { print("DEMO \(Date()) \(message)") }
 
+    /// A still of the current screen, so a stalled step can be seen without the video.
+    private func shot(_ name: String) {
+        try? FileManager.default.createDirectory(atPath: "/tmp/demo-shots", withIntermediateDirectories: true)
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/demo-shots/\(name).png"))
+    }
+
     private func element(_ label: String) -> XCUIElement {
         let button = app.buttons[label]
         if button.exists { return button }
@@ -36,6 +42,7 @@ final class DemoRecordingTests: XCTestCase {
             sleep(2)
         }
         log("not found: \(label)")
+        shot("missing-\(label)")
         return false
     }
 
@@ -84,7 +91,8 @@ final class DemoRecordingTests: XCTestCase {
         tap("モデルの準備を始める")
         tap("始める")
         log("downloading the model")
-        XCTAssertTrue(waitFor("あなたの声を登録します", 3600), "model setup did not finish")
+        shot("download-start")
+        XCTAssertTrue(waitFor("あなたの声を登録します", 1200), "model setup did not finish")
         sleep(3)
 
         // Register a voice from an audio file
@@ -96,8 +104,9 @@ final class DemoRecordingTests: XCTestCase {
         XCTAssertTrue(waitFor("この音声で声を登録する", 120), "audio import did not finish")
         sleep(3)
         tap("この音声で声を登録する")
+        shot("import-done")
         log("registering the voice")
-        XCTAssertTrue(waitFor("登録した声", 1800), "voice registration did not finish")
+        XCTAssertTrue(waitFor("登録した声", 900), "voice registration did not finish")
         sleep(4)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         sleep(3)
@@ -106,14 +115,15 @@ final class DemoRecordingTests: XCTestCase {
         let editor = app.textViews["読ませる文章"]
         if editor.waitForExistence(timeout: 20) {
             editor.tap(); sleep(1)
-            editor.typeText("こんにちは。これは音声合成の動作確認です。今日はよい天気なので、公園を散歩します。")
+            editor.typeText("こんにちは。これは音声合成の動作確認です。")
             sleep(2)
             app.staticTexts["読ませる文章"].firstMatch.tap()
             sleep(2)
         }
         tap("この声で読み上げる")
         log("generating speech")
-        XCTAssertTrue(waitFor("できた音声を聞く", 1800), "speech generation did not finish")
+        sleep(20); shot("generating")
+        XCTAssertTrue(waitFor("できた音声を聞く", 900), "speech generation did not finish")
         sleep(3)
         tap("できた音声を聞く")
         sleep(10)
@@ -140,6 +150,7 @@ final class DemoRecordingTests: XCTestCase {
         app.swipeUp(); sleep(3)
         tap("ライセンス・出典", wait: 5)
         sleep(4)
+        shot("end")
         log("done")
     }
 }

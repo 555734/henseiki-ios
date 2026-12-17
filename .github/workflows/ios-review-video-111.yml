@@ -1,5 +1,5 @@
 name: iOS 1.0 (111) review walkthrough video (simulator)
-# Runs on pushes that change this file.
+# Runs on pushes that change this file. (run 2: bounded waits, stills on stalls)
 
 # Records the real app on an iOS Simulator for App Review: model download, voice registration from an
 # audio file, speech generation, player, voices and settings. Simulators record no audio track.
@@ -15,7 +15,7 @@ permissions:
 jobs:
   video:
     runs-on: macos-latest
-    timeout-minutes: 240
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Generate the Xcode project
@@ -64,6 +64,7 @@ jobs:
           xcodebuild build-for-testing -project VoiceClone.xcodeproj -scheme VoiceClone -configuration Release \
             -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO | tail -20
       - name: Record the walkthrough
+        timeout-minutes: 75
         run: |
           udid=${{ steps.sim.outputs.udid }}
           xcrun simctl io "$udid" recordVideo --codec=h264 --force "$RUNNER_TEMP/review.mp4" > "$RUNNER_TEMP/rec.log" 2>&1 &
@@ -83,11 +84,12 @@ jobs:
           ls -l "$RUNNER_TEMP/review.mp4"
           echo "test exit $status"
       - name: Encrypt the video
+        if: always()
         run: |
           cd "$RUNNER_TEMP"
           OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
           echo 'LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQm9qQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FZOEFNSUlCaWdLQ0FZRUFuamRpY1RaQ2twQjl2WXRsUUVjdQpQdU42TC84RHRvQzdBVHpnS0dibHNLOXZXRTdjTHZsRE14UjJoOUoxbmErTXRqeHMxK0s1TnJOWVNHMVFrcEVDCmFxbEludWliUEZ1bDUwcnNReTFWbUI1UU9jaHkzcVVMdDFrbGFaZWpQb3h1NGFFYzFYUCtSRFk0dzJXYUo3UTQKdFRzbldLV1FMZnhaeWpTeUt1Rm9MNWczekpVVEF6Rms3SWgrWGNWcldtZzNManZNZnRJTjBTYU43ck9OUU5RcQpsalMxTWFOS0VCaFhLanRqQnE0WFQ4VzM3WXNXcmMvWkt0WWdjdzRwT2dPUVYrL0EyNVA2cEtEZHhhYnVlTDdtCkh0SlgrdUE2OXBFa1VNRkkzNDQrZTJ6QXZrKzFCd0w5TnFBZU9KdEw1UXdJWW9obzc3QlFMeWFUWUcrNWVETGUKWk1GZDVIeWZSNHhaaGxCSCtjZkdrYlkvb1cyR2NwWWZudGJDYURVZmZnYXNTR3BKcU1VYzVhb0Z1aVVCSSs4TgpNWEpsN2JpSERoQXpaWVpubU54RE9LS1ZMRG9mejFwL080aDBScmhSWWw1cG9CTDFTOGlhekxkR1luM0wzWVczCjMwaHUxbE5xY2x5aVJhb1JQY2czM290aGlsUU56eXU1MzNmNWdpVGRqTHRSQWdNQkFBRT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==' | base64 --decode > pub.pem
-          mkdir pack && cp review.mp4 steps.txt test.log last.png pack/ 2>/dev/null || true
+          mkdir pack && cp review.mp4 steps.txt test.log last.png pack/ 2>/dev/null || true; cp -R /tmp/demo-shots pack/ 2>/dev/null || true
           tar czf pack.tgz pack
           "$OPENSSL" rand -hex 32 > k
           "$OPENSSL" enc -aes-256-cbc -pbkdf2 -salt -pass file:k -in pack.tgz -out pack.enc
@@ -96,6 +98,7 @@ jobs:
           mkdir out && split -b 45m pack.enc out/pack.enc. && mv k.enc out/
           ls -l out
       - name: Publish the encrypted video to the review-video branch
+        if: always()
         run: |
           cd "$RUNNER_TEMP/out"
           git init -q && git checkout -q -b review-video
