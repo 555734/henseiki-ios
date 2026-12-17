@@ -1,5 +1,5 @@
 name: iOS 1.0 (111) review walkthrough video (simulator)
-# Runs on pushes that change this file. (run 11: taps the app's retry button if the runner's network times out; run 10: team ID set so the simulator build carries an application identifier, which the file picker needs to hand files to the app; run 9: simulator restarted after placing the voice file so Files indexes it; checks the picker closes; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
+# Runs on pushes that change this file. (run 12: macOS 15 runner with an iOS 18 simulator, because the iOS 26 simulator's file picker cannot hand a file placed from the Mac to apps (resolver error -1012); run 11: taps the app's retry button if the runner's network times out; run 10: team ID set so the simulator build carries an application identifier, which the file picker needs to hand files to the app; run 9: simulator restarted after placing the voice file so Files indexes it; checks the picker closes; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
 
 # Records the real app on an iOS Simulator for App Review: model download, voice registration from an
 # audio file, speech generation, player, voices and settings. Simulators record no audio track.
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   video:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +25,8 @@ jobs:
       - name: Pick a simulator and set it to Japanese
         id: sim
         run: |
+          xcodebuild -version
+          xcrun simctl list runtimes
           xcrun simctl list devices available | grep -E "iPhone 1[67] Pro " | head -3
           udid=$(xcrun simctl list devices available | grep -E "iPhone 1[67] Pro \(" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
