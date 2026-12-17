@@ -84,14 +84,52 @@ final class DemoRecordingTests: XCTestCase {
     }
 
     /// Picks a file in the system document picker: Browse, On My iPhone, then the file.
-    private func pickFile(_ name: String) {
-        sleep(3)
-        for label in ["ブラウズ", "Browse"] where app.buttons[label].exists { app.buttons[label].tap(); sleep(2); break }
-        for label in ["このiPhone内", "On My iPhone"] {
-            if tapContaining(label, wait: 3) { break }
+    /// The file picker. Run 6 showed it opens on Recents and that app.buttons did not find its Browse tab, so this
+    /// looks for elements by any type, also in the picker's own process, falls back to the tab's position, and keeps
+    /// element trees and stills of each step. Returns false when the file was not picked.
+    private func pickFile(_ name: String) -> Bool {
+        sleep(4)
+        shot("picker-open")
+        try? app.debugDescription.write(toFile: "/tmp/demo-shots/tree-picker.txt", atomically: true, encoding: .utf8)
+        var roots: [XCUIApplication] = [app]
+        for id in ["com.apple.DocumentManagerUICore.Service", "com.apple.DocumentsApp"] {
+            let other = XCUIApplication(bundleIdentifier: id)
+            log("picker candidate \(id) state=\(other.state.rawValue)")
+            if other.state != .notRunning && other.state != .unknown {
+                roots.append(other)
+                try? other.debugDescription.write(toFile: "/tmp/demo-shots/tree-\(id).txt", atomically: true, encoding: .utf8)
+            }
         }
-        _ = tapContaining(name, wait: 20)
+        func find(_ text: String) -> XCUIElement? {
+            for root in roots {
+                let match = root.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+                if match.exists && match.isHittable { return match }
+            }
+            return nil
+        }
+        func tapFirst(_ texts: [String], wait: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(wait)
+            while Date() < deadline {
+                for text in texts { if let match = find(text) { log("tap ~\(text)"); match.tap(); sleep(2); return true } }
+                sleep(1)
+            }
+            log("not found: \(texts)")
+            return false
+        }
+        if !tapFirst(["ブラウズ", "Browse"], wait: 4) {
+            log("tap Browse by position")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.71, dy: 0.94)).tap()
+            sleep(3)
+        }
+        shot("picker-browse")
+        try? app.debugDescription.write(toFile: "/tmp/demo-shots/tree-picker-browse.txt", atomically: true, encoding: .utf8)
+        _ = tapFirst(["このiPhone内", "On My iPhone"], wait: 6)
+        shot("picker-location")
+        let picked = tapFirst([name], wait: 15)
+        shot("picker-file")
+        return picked
     }
+
 
     func testReviewWalkthrough() {
         app.launch()
@@ -118,7 +156,7 @@ final class DemoRecordingTests: XCTestCase {
         tap("音声ファイルを選ぶ")
         tap("はい、使います")
         tap("音声ファイルを選ぶ")
-        pickFile("demo-voice")
+        guard pickFile("demo-voice") else { XCTFail("the audio file was not picked"); shot("end"); return }
         XCTAssertTrue(waitFor("この音声で声を登録する", 120), "audio import did not finish")
         sleep(3)
         tap("この音声で声を登録する")
