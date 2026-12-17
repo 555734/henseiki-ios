@@ -44,3 +44,11 @@ show("phased release", f"/v1/appStoreVersions/{ver['id']}/appStoreVersionPhasedR
 show("price schedule", f"/v1/apps/{APP_ID}/appPriceSchedule")
 show("availability", f"/v1/apps/{APP_ID}/appAvailabilityV2")
 show("build", f"/v1/appStoreVersions/{ver['id']}/build", ["version", "processingState", "usesNonExemptEncryption", "expired", "minOsVersion"])
+show("availability v2", f"/v2/appAvailabilities/{APP_ID}")
+d = get(f"/v2/appAvailabilities/{APP_ID}/territoryAvailabilities?limit=200")
+items = d.get("data", [])
+print("== territory availabilities", len(items), "available:", sum(1 for t in items if t["attributes"].get("available")),
+      "states:", sorted({t["attributes"].get("contentStatuses", [None])[0] if t["attributes"].get("contentStatuses") else None for t in items}, key=str)[:10])
+show("manual prices", f"/v1/appPriceSchedules/{APP_ID}/manualPrices?include=appPricePoint,territory&limit=5")
+show("base territory", f"/v1/appPriceSchedules/{APP_ID}/baseTerritory")
+show("legacy available territories", f"/v1/apps/{APP_ID}/availableTerritories?limit=5")

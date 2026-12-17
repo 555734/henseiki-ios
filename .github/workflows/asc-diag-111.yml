@@ -1,4 +1,4 @@
-name: iOS 1.0 App Store Connect read-only check
+name: iOS 1.0 App Store Connect read-only check (2)
 on:
   push:
     branches: [release/ios-111]
