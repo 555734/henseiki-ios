@@ -1,0 +1,105 @@
+name: iOS 1.0 (111) review walkthrough video (simulator)
+# Runs on pushes that change this file.
+
+# Records the real app on an iOS Simulator for App Review: model download, voice registration from an
+# audio file, speech generation, player, voices and settings. Simulators record no audio track.
+# The video is encrypted before it leaves the runner.
+on:
+  push:
+    branches: [release/ios-111]
+    paths: ['.github/workflows/ios-review-video-111.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  video:
+    runs-on: macos-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+      - name: Pick a simulator and set it to Japanese
+        id: sim
+        run: |
+          xcrun simctl list devices available | grep -E "iPhone 1[67] Pro " | head -3
+          udid=$(xcrun simctl list devices available | grep -E "iPhone 1[67] Pro \(" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$udid" || true
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl spawn "$udid" defaults write .GlobalPreferences AppleLanguages -array ja-JP
+          xcrun simctl spawn "$udid" defaults write .GlobalPreferences AppleLocale ja_JP
+          xcrun simctl shutdown "$udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl getenv "$udid" SIMULATOR_RUNTIME_VERSION || true
+      - name: Put a test voice file into Files (On My iPhone)
+        run: |
+          udid=${{ steps.sim.outputs.udid }}
+          say -v '?' | grep -iE "ja_JP" || true
+          voice=$(say -v '?' | grep -iE "ja_JP" | head -1 | sed -E 's/ +ja_JP.*//')
+          echo "voice: ${voice:-default}"
+          text="こんにちは。これは動作確認のための音声です。今日は朝から晴れていて、駅までの道を歩いてきました。お昼には近くのお店でうどんを食べました。週末は家で本を読んだり、少し料理をしたりして、ゆっくり過ごす予定です。最近は早起きをして、散歩をするようにしています。"
+          if [ -n "$voice" ]; then say -v "$voice" -o "$RUNNER_TEMP/voice.aiff" "$text"; else say -o "$RUNNER_TEMP/voice.aiff" "$text"; fi
+          afconvert -f m4af -d aac "$RUNNER_TEMP/voice.aiff" "$RUNNER_TEMP/demo-voice.m4a"
+          afinfo "$RUNNER_TEMP/demo-voice.m4a" | grep -i duration
+          xcrun simctl launch "$udid" com.apple.DocumentsApp || true
+          sleep 20
+          xcrun simctl terminate "$udid" com.apple.DocumentsApp || true
+          base=~/Library/Developer/CoreSimulator/Devices/$udid/data/Containers/Shared/AppGroup
+          dir=""
+          for meta in "$base"/*/.com.apple.mobile_container_manager.metadata.plist; do
+            if plutil -p "$meta" | grep -q "FileProvider.LocalStorage"; then dir="$(dirname "$meta")/File Provider Storage"; fi
+          done
+          echo "files dir: $dir"
+          mkdir -p "$dir"
+          cp "$RUNNER_TEMP/demo-voice.m4a" "$dir/"
+          ls -la "$dir"
+      - name: Build the app and the UI test (Release)
+        run: |
+          cd ios
+          xcodebuild build-for-testing -project VoiceClone.xcodeproj -scheme VoiceClone -configuration Release \
+            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO | tail -20
+      - name: Record the walkthrough
+        run: |
+          udid=${{ steps.sim.outputs.udid }}
+          xcrun simctl io "$udid" recordVideo --codec=h264 --force "$RUNNER_TEMP/review.mp4" > "$RUNNER_TEMP/rec.log" 2>&1 &
+          rec=$!
+          sleep 5
+          cd ios
+          set +e
+          TEST_RUNNER_DEMO_RECORDING=1 SIMCTL_CHILD_DEMO_RECORDING=1 xcodebuild test-without-building -project VoiceClone.xcodeproj -scheme VoiceClone \
+            -configuration Release -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO \
+            -only-testing:VoiceCloneUITests/DemoRecordingTests CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/test.log" 2>&1
+          status=$?
+          set -e
+          sleep 3
+          kill -INT $rec; wait $rec || true
+          grep -E "DEMO |error|failed|passed|Test Case" "$RUNNER_TEMP/test.log" | tail -80 | tee "$RUNNER_TEMP/steps.txt"
+          xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/last.png" || true
+          ls -l "$RUNNER_TEMP/review.mp4"
+          echo "test exit $status"
+      - name: Encrypt the video
+        run: |
+          cd "$RUNNER_TEMP"
+          OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+          echo 'LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQm9qQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FZOEFNSUlCaWdLQ0FZRUFuamRpY1RaQ2twQjl2WXRsUUVjdQpQdU42TC84RHRvQzdBVHpnS0dibHNLOXZXRTdjTHZsRE14UjJoOUoxbmErTXRqeHMxK0s1TnJOWVNHMVFrcEVDCmFxbEludWliUEZ1bDUwcnNReTFWbUI1UU9jaHkzcVVMdDFrbGFaZWpQb3h1NGFFYzFYUCtSRFk0dzJXYUo3UTQKdFRzbldLV1FMZnhaeWpTeUt1Rm9MNWczekpVVEF6Rms3SWgrWGNWcldtZzNManZNZnRJTjBTYU43ck9OUU5RcQpsalMxTWFOS0VCaFhLanRqQnE0WFQ4VzM3WXNXcmMvWkt0WWdjdzRwT2dPUVYrL0EyNVA2cEtEZHhhYnVlTDdtCkh0SlgrdUE2OXBFa1VNRkkzNDQrZTJ6QXZrKzFCd0w5TnFBZU9KdEw1UXdJWW9obzc3QlFMeWFUWUcrNWVETGUKWk1GZDVIeWZSNHhaaGxCSCtjZkdrYlkvb1cyR2NwWWZudGJDYURVZmZnYXNTR3BKcU1VYzVhb0Z1aVVCSSs4TgpNWEpsN2JpSERoQXpaWVpubU54RE9LS1ZMRG9mejFwL080aDBScmhSWWw1cG9CTDFTOGlhekxkR1luM0wzWVczCjMwaHUxbE5xY2x5aVJhb1JQY2czM290aGlsUU56eXU1MzNmNWdpVGRqTHRSQWdNQkFBRT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==' | base64 --decode > pub.pem
+          mkdir pack && cp review.mp4 steps.txt test.log last.png pack/ 2>/dev/null || true
+          tar czf pack.tgz pack
+          "$OPENSSL" rand -hex 32 > k
+          "$OPENSSL" enc -aes-256-cbc -pbkdf2 -salt -pass file:k -in pack.tgz -out pack.enc
+          "$OPENSSL" pkeyutl -encrypt -pubin -inkey pub.pem -pkeyopt rsa_padding_mode:oaep -in k -out k.enc
+          rm -f k pack.tgz
+          mkdir out && split -b 45m pack.enc out/pack.enc. && mv k.enc out/
+          ls -l out
+      - name: Publish the encrypted video to the review-video branch
+        run: |
+          cd "$RUNNER_TEMP/out"
+          git init -q && git checkout -q -b review-video
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -q -m "Encrypted review video"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" review-video

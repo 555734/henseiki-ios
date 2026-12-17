@@ -1,0 +1,145 @@
+import XCTest
+
+/// Walks through the real app once on a simulator, for the App Review screen recording.
+/// Nothing is staged: the model is downloaded, a voice is registered from an audio file in Files,
+/// and speech is generated on the device. Runs only when env DEMO_RECORDING=1 (it downloads about 1.1 GB).
+/// The workflow puts "demo-voice.m4a" into Files (On My iPhone) before the test starts.
+final class DemoRecordingTests: XCTestCase {
+    private let app = XCUIApplication()
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["DEMO_RECORDING"] == "1", "only for the review recording")
+        continueAfterFailure = true
+        addUIInterruptionMonitor(withDescription: "system alerts") { alert in
+            for label in ["許可しない", "Don’t Allow", "Don't Allow", "OK"] where alert.buttons[label].exists {
+                alert.buttons[label].tap(); return true
+            }
+            return false
+        }
+    }
+
+    private func log(_ message: String) { print("DEMO \(Date()) \(message)") }
+
+    private func element(_ label: String) -> XCUIElement {
+        let button = app.buttons[label]
+        if button.exists { return button }
+        let text = app.staticTexts[label]
+        if text.exists { return text }
+        return app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    @discardableResult
+    private func waitFor(_ label: String, _ timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if element(label).exists { return true }
+            sleep(2)
+        }
+        log("not found: \(label)")
+        return false
+    }
+
+    private func tap(_ label: String, wait timeout: TimeInterval = 15) {
+        guard waitFor(label, timeout) else { return }
+        log("tap \(label)")
+        element(label).tap()
+        sleep(2)
+    }
+
+    private func tapContaining(_ text: String, wait timeout: TimeInterval = 15) -> Bool {
+        let query = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text))
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let match = query.firstMatch
+            if match.exists && match.isHittable { log("tap ~\(text)"); match.tap(); sleep(2); return true }
+            sleep(1)
+        }
+        log("not found: ~\(text)")
+        return false
+    }
+
+    /// Picks a file in the system document picker: Browse, On My iPhone, then the file.
+    private func pickFile(_ name: String) {
+        sleep(3)
+        for label in ["ブラウズ", "Browse"] where app.buttons[label].exists { app.buttons[label].tap(); sleep(2); break }
+        for label in ["このiPhone内", "On My iPhone"] {
+            if tapContaining(label, wait: 3) { break }
+        }
+        _ = tapContaining(name, wait: 20)
+    }
+
+    func testReviewWalkthrough() {
+        app.launch()
+        sleep(3)
+
+        // Terms
+        tap("規約・ポリシーを読む")
+        sleep(4)
+        app.swipeUp(); sleep(2)
+        tap("閉じる")
+        tap("同意して始める")
+        app.tap()
+
+        // First-time model download (about 1.1 GB)
+        tap("モデルの準備を始める")
+        tap("始める")
+        log("downloading the model")
+        XCTAssertTrue(waitFor("あなたの声を登録します", 3600), "model setup did not finish")
+        sleep(3)
+
+        // Register a voice from an audio file
+        tap("声を登録する")
+        tap("音声ファイルを選ぶ")
+        tap("はい、使います")
+        tap("音声ファイルを選ぶ")
+        pickFile("demo-voice")
+        XCTAssertTrue(waitFor("この音声で声を登録する", 120), "audio import did not finish")
+        sleep(3)
+        tap("この音声で声を登録する")
+        log("registering the voice")
+        XCTAssertTrue(waitFor("登録した声", 1800), "voice registration did not finish")
+        sleep(4)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        sleep(3)
+
+        // Read a text aloud
+        let editor = app.textViews["読ませる文章"]
+        if editor.waitForExistence(timeout: 20) {
+            editor.tap(); sleep(1)
+            editor.typeText("こんにちは。これは音声合成の動作確認です。今日はよい天気なので、公園を散歩します。")
+            sleep(2)
+            app.staticTexts["読ませる文章"].firstMatch.tap()
+            sleep(2)
+        }
+        tap("この声で読み上げる")
+        log("generating speech")
+        XCTAssertTrue(waitFor("できた音声を聞く", 1800), "speech generation did not finish")
+        sleep(3)
+        tap("できた音声を聞く")
+        sleep(10)
+        if app.buttons["一時停止"].exists { app.buttons["一時停止"].tap(); sleep(2) }
+        tap("10秒戻る", wait: 3)
+        tap("保存", wait: 5)
+        sleep(4)
+        for label in ["キャンセル", "Cancel"] where app.buttons[label].exists { app.buttons[label].tap(); sleep(2); break }
+        tap("共有", wait: 5)
+        sleep(4)
+        for label in ["閉じる", "Close"] where app.buttons[label].exists { app.buttons[label].tap(); sleep(2); break }
+        if app.otherElements["ActivityListView"].exists { app.swipeDown(); sleep(2) }
+        tap("閉じる", wait: 5)
+
+        // Manage voices and settings
+        app.swipeUp(); sleep(2)
+        tap("声を追加・管理する")
+        sleep(4)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        sleep(2)
+        app.swipeDown(); sleep(1)
+        tap("設定")
+        sleep(3)
+        app.swipeUp(); sleep(3)
+        tap("ライセンス・出典", wait: 5)
+        sleep(4)
+        log("done")
+    }
+}
