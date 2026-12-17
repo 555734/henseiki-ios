@@ -1,0 +1,52 @@
+name: iOS 1.0 (112) submit for review (review notes + demo video)
+# The notes and video reach the runner encrypted to a key made in this run, so they never sit in the repo in clear.
+on:
+  push:
+    branches: [release/ios-111]
+    paths: ['.github/workflows/asc-submit-111.yml']
+permissions:
+  contents: write
+concurrency:
+  group: asc-6833313915
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q "PyJWT[crypto]==2.10.1"
+      - name: Publish a one-time public key
+        run: |
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$RUNNER_TEMP/priv.pem"
+          openssl pkey -in "$RUNNER_TEMP/priv.pem" -pubout -out "$RUNNER_TEMP/pub.pem"
+          mkdir "$RUNNER_TEMP/up" && cd "$RUNNER_TEMP/up"
+          git init -q && git checkout -q -b review-upload
+          cp "$RUNNER_TEMP/pub.pem" pub.pem && echo "${{ github.run_id }}" > run.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add . && git commit -qm "one-time key for run ${{ github.run_id }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" review-upload
+      - name: Wait for the encrypted notes and video
+        run: |
+          for i in $(seq 1 120); do
+            rm -rf "$RUNNER_TEMP/dl"
+            git clone -q --depth 1 -b review-upload "https://github.com/${{ github.repository }}.git" "$RUNNER_TEMP/dl" || true
+            if [ -f "$RUNNER_TEMP/dl/bundle.enc" ] && grep -qx "${{ github.run_id }}" "$RUNNER_TEMP/dl/for-run.txt"; then break; fi
+            sleep 15
+          done
+          test -f "$RUNNER_TEMP/dl/bundle.enc"
+          openssl pkeyutl -decrypt -inkey "$RUNNER_TEMP/priv.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 \
+            -in "$RUNNER_TEMP/dl/k.enc" -out "$RUNNER_TEMP/k"
+          mkdir "$RUNNER_TEMP/bundle"
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$RUNNER_TEMP/k" -in "$RUNNER_TEMP/dl/bundle.enc" | tar xzf - -C "$RUNNER_TEMP/bundle"
+          cd "$RUNNER_TEMP/bundle"
+          printf '%s\n%s\n' \
+            "00c579632d0ba8c752dd49e2bfbcb2b7c5cbac463a8704e83049c2f66cad0c6a  ios-1.0-112-simulator-walkthrough.mp4" \
+            "b7919cde32c66b6f03e94d5fed244249172ad42358ee7cfe81360fe5a5408da5  notes.txt" | sha256sum -c -
+      - name: Update review notes, attach the video, submit
+        env:
+          BUNDLE: ${{ runner.temp }}/bundle
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: python3 scripts/asc_submit_111.py
