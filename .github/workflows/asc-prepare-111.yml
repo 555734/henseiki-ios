@@ -1,4 +1,4 @@
-name: iOS 1.0 (111) store prep (attach build, screenshots; no submission)
+name: iOS 1.0 store prep (attach build 112, keep screenshots; no submission)
 on:
   push:
     branches: [release/ios-111]
@@ -14,8 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pip install -q "PyJWT[crypto]==2.10.1"
-      - name: Attach build 111 and replace screenshots
+      - name: Attach build 112 (screenshots kept)
         env:
+          ASC_BUILD: "112"
+          SKIP_SHOTS: "1"
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
