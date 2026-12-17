@@ -114,7 +114,7 @@ def main():
             "relationships": {"reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub["id"]}},
                               "appStoreVersion": {"data": {"type": "appStoreVersions", "id": ver["id"]}}}}})
         print("added 1.0 to the submission")
-    for attempt in range(15):
+    for attempt in range(int(os.environ.get("SUBMIT_TRIES", "5"))):
         try:
             api("PATCH", f"/v1/reviewSubmissions/{sub['id']}", {"data": {"type": "reviewSubmissions", "id": sub["id"],
                 "attributes": {"submitted": True}}})

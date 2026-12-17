@@ -1,0 +1,29 @@
+name: iOS 1.0 (112) answer age rating, set availability, submit for review
+on:
+  push:
+    branches: [release/ios-111]
+    paths: ['.github/workflows/asc-finish-111.yml']
+permissions:
+  contents: read
+concurrency:
+  group: asc-6833313915
+jobs:
+  finish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q "PyJWT[crypto]==2.10.1"
+      - name: Age rating and availability (user's answers, 12-17)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: python3 scripts/asc_finish_111.py
+      - name: Submit for review
+        env:
+          SUBMIT_ONLY: "1"
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: python3 scripts/asc_submit_111.py
