@@ -27,10 +27,12 @@ def api(method, path, body=None):
         raise
 
 def main():
-    bundle = os.environ["BUNDLE"]
-    notes = open(os.path.join(bundle, "notes.txt"), encoding="utf-8").read().strip()
-    assert 0 < len(notes) <= 4000, f"notes length {len(notes)}"
-    blob = open(os.path.join(bundle, VIDEO), "rb").read()
+    submit_only = os.environ.get("SUBMIT_ONLY") == "1"
+    if not submit_only:
+        bundle = os.environ["BUNDLE"]
+        notes = open(os.path.join(bundle, "notes.txt"), encoding="utf-8").read().strip()
+        assert 0 < len(notes) <= 4000, f"notes length {len(notes)}"
+        blob = open(os.path.join(bundle, VIDEO), "rb").read()
 
     vers = [v for v in api("GET", f"/v1/apps/{APP_ID}/appStoreVersions?filter[platform]=IOS")["data"]
             if v["attributes"]["versionString"] == VERSION]
@@ -44,41 +46,54 @@ def main():
     print("build", build["attributes"]["version"], build["attributes"]["processingState"],
           "encryption", build["attributes"].get("usesNonExemptEncryption"))
 
-    # Review notes
     rd = api("GET", f"/v1/appStoreVersions/{ver['id']}/appStoreReviewDetail")["data"]
-    assert rd, "no review detail on the version"
-    a = rd["attributes"]
-    print("review contact set:", all(a.get(k) for k in ("contactFirstName", "contactLastName", "contactPhone", "contactEmail")),
-          "demo account required:", a.get("demoAccountRequired"))
-    api("PATCH", f"/v1/appStoreReviewDetails/{rd['id']}", {"data": {"type": "appStoreReviewDetails", "id": rd["id"],
-        "attributes": {"notes": notes}}})
-    got = api("GET", f"/v1/appStoreReviewDetails/{rd['id']}")["data"]["attributes"]["notes"]
-    assert got.strip() == notes, "notes not saved"
-    print("notes saved,", len(notes), "characters")
+    if submit_only:
+        print("notes length", len(rd["attributes"].get("notes") or ""))
+        for x in api("GET", f"/v1/appStoreReviewDetails/{rd['id']}/appStoreReviewAttachments")["data"]:
+            print("attachment", x["attributes"].get("fileName"), (x["attributes"].get("assetDeliveryState") or {}).get("state"))
+        for loc in api("GET", f"/v1/appStoreVersions/{ver['id']}/appStoreVersionLocalizations")["data"]:
+            la = loc["attributes"]
+            print("localization", la["locale"], "description", bool(la.get("description")), "keywords", bool(la.get("keywords")),
+                  "supportUrl", bool(la.get("supportUrl")))
+            for st in api("GET", f"/v1/appStoreVersionLocalizations/{loc['id']}/appScreenshotSets")["data"]:
+                shots = api("GET", f"/v1/appScreenshotSets/{st['id']}/appScreenshots")["data"]
+                print(" ", st["attributes"]["screenshotDisplayType"], [(sh["attributes"].get("assetDeliveryState") or {}).get("state") for sh in shots])
+    if not submit_only:
+        # Review notes
+        rd = api("GET", f"/v1/appStoreVersions/{ver['id']}/appStoreReviewDetail")["data"]
+        assert rd, "no review detail on the version"
+        a = rd["attributes"]
+        print("review contact set:", all(a.get(k) for k in ("contactFirstName", "contactLastName", "contactPhone", "contactEmail")),
+              "demo account required:", a.get("demoAccountRequired"))
+        api("PATCH", f"/v1/appStoreReviewDetails/{rd['id']}", {"data": {"type": "appStoreReviewDetails", "id": rd["id"],
+            "attributes": {"notes": notes}}})
+        got = api("GET", f"/v1/appStoreReviewDetails/{rd['id']}")["data"]["attributes"]["notes"]
+        assert got.strip() == notes, "notes not saved"
+        print("notes saved,", len(notes), "characters")
 
-    # Video attachment (replaces older attachments)
-    for old in api("GET", f"/v1/appStoreReviewDetails/{rd['id']}/appStoreReviewAttachments")["data"]:
-        print("removing old attachment", old["attributes"].get("fileName"))
-        api("DELETE", f"/v1/appStoreReviewAttachments/{old['id']}")
-    att = api("POST", "/v1/appStoreReviewAttachments", {"data": {"type": "appStoreReviewAttachments",
-        "attributes": {"fileName": VIDEO, "fileSize": len(blob)},
-        "relationships": {"appStoreReviewDetail": {"data": {"type": "appStoreReviewDetails", "id": rd["id"]}}}}})["data"]
-    for op in att["attributes"]["uploadOperations"]:
-        part = blob[op["offset"]:op["offset"] + op["length"]]
-        hdrs = {h["name"]: h["value"] for h in op.get("requestHeaders", [])}
-        urllib.request.urlopen(urllib.request.Request(op["url"], data=part, method=op["method"], headers=hdrs), timeout=300).read()
-    api("PATCH", f"/v1/appStoreReviewAttachments/{att['id']}", {"data": {"type": "appStoreReviewAttachments", "id": att["id"],
-        "attributes": {"uploaded": True, "sourceFileChecksum": hashlib.md5(blob).hexdigest()}}})
-    for _ in range(40):
-        ds = api("GET", f"/v1/appStoreReviewAttachments/{att['id']}")["data"]["attributes"].get("assetDeliveryState") or {}
-        print("attachment", ds.get("state"))
-        if ds.get("state") == "COMPLETE":
-            break
-        if ds.get("state") == "FAILED":
-            sys.exit(f"attachment failed: {ds.get('errors')}")
-        time.sleep(15)
-    else:
-        sys.exit("attachment did not finish processing")
+        # Video attachment (replaces older attachments)
+        for old in api("GET", f"/v1/appStoreReviewDetails/{rd['id']}/appStoreReviewAttachments")["data"]:
+            print("removing old attachment", old["attributes"].get("fileName"))
+            api("DELETE", f"/v1/appStoreReviewAttachments/{old['id']}")
+        att = api("POST", "/v1/appStoreReviewAttachments", {"data": {"type": "appStoreReviewAttachments",
+            "attributes": {"fileName": VIDEO, "fileSize": len(blob)},
+            "relationships": {"appStoreReviewDetail": {"data": {"type": "appStoreReviewDetails", "id": rd["id"]}}}}})["data"]
+        for op in att["attributes"]["uploadOperations"]:
+            part = blob[op["offset"]:op["offset"] + op["length"]]
+            hdrs = {h["name"]: h["value"] for h in op.get("requestHeaders", [])}
+            urllib.request.urlopen(urllib.request.Request(op["url"], data=part, method=op["method"], headers=hdrs), timeout=300).read()
+        api("PATCH", f"/v1/appStoreReviewAttachments/{att['id']}", {"data": {"type": "appStoreReviewAttachments", "id": att["id"],
+            "attributes": {"uploaded": True, "sourceFileChecksum": hashlib.md5(blob).hexdigest()}}})
+        for _ in range(40):
+            ds = api("GET", f"/v1/appStoreReviewAttachments/{att['id']}")["data"]["attributes"].get("assetDeliveryState") or {}
+            print("attachment", ds.get("state"))
+            if ds.get("state") == "COMPLETE":
+                break
+            if ds.get("state") == "FAILED":
+                sys.exit(f"attachment failed: {ds.get('errors')}")
+            time.sleep(15)
+        else:
+            sys.exit("attachment did not finish processing")
 
     # Submit
     subs = api("GET", f"/v1/reviewSubmissions?filter[app]={APP_ID}&filter[platform]=IOS&limit=20")["data"]
@@ -99,8 +114,19 @@ def main():
             "relationships": {"reviewSubmission": {"data": {"type": "reviewSubmissions", "id": sub["id"]}},
                               "appStoreVersion": {"data": {"type": "appStoreVersions", "id": ver["id"]}}}}})
         print("added 1.0 to the submission")
-    api("PATCH", f"/v1/reviewSubmissions/{sub['id']}", {"data": {"type": "reviewSubmissions", "id": sub["id"],
-        "attributes": {"submitted": True}}})
+    for attempt in range(15):
+        try:
+            api("PATCH", f"/v1/reviewSubmissions/{sub['id']}", {"data": {"type": "reviewSubmissions", "id": sub["id"],
+                "attributes": {"submitted": True}}})
+            print("submitted")
+            break
+        except urllib.error.HTTPError as e:
+            if e.code != 409:
+                raise
+            print("not ready yet, retry", attempt + 1)
+            time.sleep(60)
+    else:
+        sys.exit("App Store Connect kept saying the version is not ready")
     time.sleep(10)
     print("submission state", api("GET", f"/v1/reviewSubmissions/{sub['id']}")["data"]["attributes"].get("state"))
     print("version state", api("GET", f"/v1/appStoreVersions/{ver['id']}")["data"]["attributes"]["appStoreState"])

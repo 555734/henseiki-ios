@@ -1,0 +1,23 @@
+name: iOS 1.0 (112) submit for review (notes and video already in place)
+on:
+  push:
+    branches: [release/ios-111]
+    paths: ['.github/workflows/asc-resubmit-111.yml']
+permissions:
+  contents: read
+concurrency:
+  group: asc-6833313915
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q "PyJWT[crypto]==2.10.1"
+      - name: Check the version and submit (retries while App Store Connect says it is not ready)
+        env:
+          SUBMIT_ONLY: "1"
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: python3 scripts/asc_submit_111.py
