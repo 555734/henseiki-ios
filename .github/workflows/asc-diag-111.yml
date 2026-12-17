@@ -1,0 +1,19 @@
+name: iOS 1.0 App Store Connect read-only check
+on:
+  push:
+    branches: [release/ios-111]
+    paths: ['.github/workflows/asc-diag-111.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q "PyJWT[crypto]==2.10.1"
+      - env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: python3 scripts/asc_diag_111.py
