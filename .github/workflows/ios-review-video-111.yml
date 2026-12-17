@@ -1,5 +1,5 @@
 name: iOS 1.0 (111) review walkthrough video (simulator)
-# Runs on pushes that change this file. (run 8: checks the file picker closes, retries on the cell and icon, keeps the simulator log; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
+# Runs on pushes that change this file. (run 9: simulator restarted after placing the voice file so Files indexes it; checks the picker closes; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
 
 # Records the real app on an iOS Simulator for App Review: model download, voice registration from an
 # audio file, speech generation, player, voices and settings. Simulators record no audio track.
@@ -57,6 +57,14 @@ jobs:
           mkdir -p "$dir"
           cp "$RUNNER_TEMP/demo-voice.m4a" "$dir/"
           ls -la "$dir"
+          # Run 8's log: the picker could not resolve a file copied in behind the file provider's back
+          # ("Could not resolve bookmark ... The file doesn't exist"). Restart so it indexes the file itself.
+          xcrun simctl shutdown "$udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl launch "$udid" com.apple.DocumentsApp || true
+          sleep 15
+          xcrun simctl terminate "$udid" com.apple.DocumentsApp || true
       - name: Build the app and the UI test (Release)
         run: |
           cd ios
