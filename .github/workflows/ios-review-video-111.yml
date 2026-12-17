@@ -1,5 +1,5 @@
 name: iOS 1.0 (111) review walkthrough video (simulator)
-# Runs on pushes that change this file. (run 2: bounded waits, stills on stalls)
+# Runs on pushes that change this file. (run 3: shorter waits)
 
 # Records the real app on an iOS Simulator for App Review: model download, voice registration from an
 # audio file, speech generation, player, voices and settings. Simulators record no audio track.
@@ -15,7 +15,7 @@ permissions:
 jobs:
   video:
     runs-on: macos-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Generate the Xcode project
@@ -28,12 +28,11 @@ jobs:
           xcrun simctl list devices available | grep -E "iPhone 1[67] Pro " | head -3
           udid=$(xcrun simctl list devices available | grep -E "iPhone 1[67] Pro \(" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          prefs=~/Library/Developer/CoreSimulator/Devices/$udid/data/Library/Preferences/.GlobalPreferences.plist
+          mkdir -p "$(dirname "$prefs")"
+          defaults write "$prefs" AppleLanguages -array ja-JP
+          defaults write "$prefs" AppleLocale ja_JP
           xcrun simctl boot "$udid" || true
-          xcrun simctl bootstatus "$udid" -b
-          xcrun simctl spawn "$udid" defaults write .GlobalPreferences AppleLanguages -array ja-JP
-          xcrun simctl spawn "$udid" defaults write .GlobalPreferences AppleLocale ja_JP
-          xcrun simctl shutdown "$udid"
-          xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl getenv "$udid" SIMULATOR_RUNTIME_VERSION || true
       - name: Put a test voice file into Files (On My iPhone)
@@ -64,7 +63,7 @@ jobs:
           xcodebuild build-for-testing -project VoiceClone.xcodeproj -scheme VoiceClone -configuration Release \
             -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO | tail -20
       - name: Record the walkthrough
-        timeout-minutes: 75
+        timeout-minutes: 35
         run: |
           udid=${{ steps.sim.outputs.udid }}
           xcrun simctl io "$udid" recordVideo --codec=h264 --force "$RUNNER_TEMP/review.mp4" > "$RUNNER_TEMP/rec.log" 2>&1 &

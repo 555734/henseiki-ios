@@ -92,7 +92,7 @@ final class DemoRecordingTests: XCTestCase {
         tap("始める")
         log("downloading the model")
         shot("download-start")
-        XCTAssertTrue(waitFor("あなたの声を登録します", 1200), "model setup did not finish")
+        XCTAssertTrue(waitFor("あなたの声を登録します", 600), "model setup did not finish")
         sleep(3)
 
         // Register a voice from an audio file
@@ -106,7 +106,7 @@ final class DemoRecordingTests: XCTestCase {
         tap("この音声で声を登録する")
         shot("import-done")
         log("registering the voice")
-        XCTAssertTrue(waitFor("登録した声", 900), "voice registration did not finish")
+        XCTAssertTrue(waitFor("登録した声", 420), "voice registration did not finish")
         sleep(4)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         sleep(3)
@@ -123,7 +123,7 @@ final class DemoRecordingTests: XCTestCase {
         tap("この声で読み上げる")
         log("generating speech")
         sleep(20); shot("generating")
-        XCTAssertTrue(waitFor("できた音声を聞く", 900), "speech generation did not finish")
+        XCTAssertTrue(waitFor("できた音声を聞く", 420), "speech generation did not finish")
         sleep(3)
         tap("できた音声を聞く")
         sleep(10)
