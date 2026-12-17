@@ -1,9 +1,9 @@
-"""Attach build 111 to iOS 1.0 and replace its screenshots. Never submits for review or releases."""
+"""Attach a build (ASC_BUILD, default 111) to iOS 1.0 and replace its screenshots unless SKIP_SHOTS=1. Never submits."""
 import glob, hashlib, json, os, sys, time, urllib.error, urllib.request
 import jwt
 
 API = "https://api.appstoreconnect.apple.com"
-APP_ID, VERSION, BUILD = "6833313915", "1.0", "111"
+APP_ID, VERSION, BUILD = "6833313915", "1.0", os.environ.get("ASC_BUILD", "111")
 SETS = {"APP_IPHONE_67": "store/ios-111/67", "APP_IPHONE_61": "store/ios-111/61"}
 
 def token():
@@ -33,7 +33,7 @@ def main():
     print("version", VERSION, state)
     assert state in {"REJECTED", "METADATA_REJECTED", "DEVELOPER_REJECTED", "PREPARE_FOR_SUBMISSION"}, "not editable"
 
-    # wait for build 111 to finish processing
+    # wait for the build to finish processing
     for _ in range(60):
         builds = api("GET", f"/v1/builds?filter[app]={APP_ID}&filter[version]={BUILD}&filter[preReleaseVersion.version]={VERSION}")["data"]
         if builds and builds[0]["attributes"]["processingState"] == "VALID":
@@ -41,7 +41,7 @@ def main():
         print("build state", builds[0]["attributes"]["processingState"] if builds else "not yet visible")
         time.sleep(60)
     else:
-        sys.exit("build 111 did not become VALID")
+        sys.exit(f"build {BUILD} did not become VALID")
     build = builds[0]
     print("build", BUILD, build["id"], "encryption", build["attributes"].get("usesNonExemptEncryption"))
     api("PATCH", f"/v1/appStoreVersions/{ver['id']}/relationships/build", {"data": {"type": "builds", "id": build["id"]}})
@@ -49,6 +49,10 @@ def main():
     assert cur and cur["id"] == build["id"], "build not attached"
     print("attached build", cur["attributes"]["version"])
 
+    if os.environ.get("SKIP_SHOTS") == "1":
+        print("screenshots kept as they are")
+        print("done: not submitted")
+        return
     locs = api("GET", f"/v1/appStoreVersions/{ver['id']}/appStoreVersionLocalizations")["data"]
     for loc in locs:
         print("localization", loc["attributes"]["locale"])

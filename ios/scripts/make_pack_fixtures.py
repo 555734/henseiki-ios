@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Tiny model-pack ZIPs for the Swift tests (stored entries, like the real packs), including a ZIP64 variant."""
+"""Tiny model-pack ZIPs for the Swift tests: stored and DEFLATE-compressed (like the published packs), plus a ZIP64 variant."""
 import hashlib
+import random
 import json
 import struct
 import zipfile
@@ -58,7 +59,20 @@ if __name__ == "__main__":
     write_zip64(OUT / "pack_zip64.zip", good)
     write_stored(OUT / "pack_badhash.zip", list(files.items()) + [("manifest.json", manifest(files, bad_hash="dit_step.onnx"))])
     write_stored(OUT / "pack_deflated.zip", good, compression=zipfile.ZIP_DEFLATED)
-    write_stored(OUT / "pack_extra_file.zip", good + [("evil.sh", b"echo hi")])
-    write_stored(OUT / "pack_missing.zip", good[:-2] + [good[-1]])
+    write_stored(OUT / "pack_deflated_badhash.zip", list(files.items()) + [("manifest.json", manifest(files, bad_hash="dit_step.onnx"))],
+                 compression=zipfile.ZIP_DEFLATED)
+    # More than 1 MB compressed and uncompressed, so inflation needs several input and output pieces.
+    rng = random.Random(1)
+    large = dict(files)
+    large["dit_step.onnx"] = bytes(rng.getrandbits(8) for _ in range(1_200_000)) + b"\0" * 2_000_000
+    write_stored(OUT / "pack_deflated_large.zip", list(large.items()) + [("manifest.json", manifest(large))],
+                 compression=zipfile.ZIP_DEFLATED)
+    # The same large pack with part of dit_step.onnx's compressed data overwritten (offsets unchanged).
+    corrupt = bytearray((OUT / "pack_deflated_large.zip").read_bytes())
+    with zipfile.ZipFile(OUT / "pack_deflated_large.zip") as z:
+        entry = z.getinfo("dit_step.onnx")
+    start = entry.header_offset + 30 + len(entry.filename.encode()) + entry.compress_size // 3
+    corrupt[start:start + 4096] = bytes(4096)
+    (OUT / "pack_deflated_corrupt.zip").write_bytes(bytes(corrupt))
     (OUT / "pack_manifest.json").write_bytes(manifest(files))
     print("pack fixtures written")

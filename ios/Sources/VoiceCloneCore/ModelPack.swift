@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Compression)
+import Compression
+#endif
 
 /// Which model a pack is for. iOS ships the recommended MF mixed8 model; RF is listed for completeness.
 public enum ModelProfile: String, CaseIterable {
@@ -13,7 +16,7 @@ public enum ModelProfile: String, CaseIterable {
 }
 
 /// Portable, checksummed model packs (the same ZIPs the Android app downloads). Import validates into a sibling
-/// staging directory first. Packs are written with ZIP_STORED, so extraction is a straight copy.
+/// staging directory first. Entries may be stored or DEFLATE-compressed (the published packs are compressed).
 public enum ModelPack {
     public static let files: Set<String> = ["tokenizer.json", "text_encoder.onnx", "dit_step.onnx", "duration.onnx",
         "context_kv.onnx", "speaker_encoder.onnx", "dacvae_encode.onnx", "dacvae_decode.onnx"]
@@ -112,14 +115,15 @@ public enum ModelPack {
     }
 }
 
-/// Minimal ZIP reader for archives whose entries are stored uncompressed (the model packs). Entries are copied to
-/// disk in 1 MB pieces, so a 1 GB pack never has to fit in memory. Sizes come from the central directory (ZIP64 aware).
+/// Minimal ZIP reader for the model packs. Entries are stored (copied) or DEFLATE-compressed (inflated with Apple's
+/// Compression framework) and written to disk in 1 MB pieces, so a 1 GB pack never has to fit in memory. Sizes come
+/// from the central directory (ZIP64 aware); every extracted file is checked against the manifest's SHA-256 afterwards.
 public enum StoredZip {
     private static func u16(_ b: [UInt8], _ o: Int) -> Int { Int(b[o]) | (Int(b[o + 1]) << 8) }
     private static func u32(_ b: [UInt8], _ o: Int) -> Int64 { Int64(b[o]) | (Int64(b[o + 1]) << 8) | (Int64(b[o + 2]) << 16) | (Int64(b[o + 3]) << 24) }
     private static func u64(_ b: [UInt8], _ o: Int) -> Int64 { u32(b, o) | (u32(b, o + 4) << 32) }
 
-    struct Item { let name: String; let size: Int64; let method: Int; let headerOffset: Int64 }
+    struct Item { let name: String; let size: Int64; let compressedSize: Int64; let method: Int; let headerOffset: Int64 }
 
     static func entries(of handle: FileHandle, fileSize: Int64) throws -> [Item] {
         let tailLength = Int(min(fileSize, 65_536 + 22 + 20))
@@ -144,10 +148,11 @@ public enum StoredZip {
             guard u32(directory, p) == 0x02014b50 else { throw EngineError.message("モデルZIPが壊れています") }
             let method = u16(directory, p + 10)
             var size = u32(directory, p + 24)
+            var compressedSize = u32(directory, p + 20)
             var offset = u32(directory, p + 42)
             let nameLength = u16(directory, p + 28), extraLength = u16(directory, p + 30), commentLength = u16(directory, p + 32)
             let name = String(decoding: directory[(p + 46)..<(p + 46 + nameLength)], as: UTF8.self)
-            if size == 0xFFFFFFFF || offset == 0xFFFFFFFF { // ZIP64 extra field
+            if size == 0xFFFFFFFF || compressedSize == 0xFFFFFFFF || offset == 0xFFFFFFFF { // ZIP64 extra field
                 var e = p + 46 + nameLength
                 let extraEnd = e + extraLength
                 while e + 4 <= extraEnd {
@@ -155,13 +160,13 @@ public enum StoredZip {
                     if id == 1 {
                         var q = e + 4 // ZIP64 fields appear in this order, only for values stored as 0xFFFFFFFF
                         if u32(directory, p + 24) == 0xFFFFFFFF { size = u64(directory, q); q += 8 }   // uncompressed size
-                        if u32(directory, p + 20) == 0xFFFFFFFF { q += 8 }                             // compressed size (unused)
+                        if u32(directory, p + 20) == 0xFFFFFFFF { compressedSize = u64(directory, q); q += 8 } // compressed size
                         if u32(directory, p + 42) == 0xFFFFFFFF { offset = u64(directory, q) }         // local header offset
                     }
                     e += 4 + length
                 }
             }
-            items.append(Item(name: name, size: size, method: method, headerOffset: offset))
+            items.append(Item(name: name, size: size, compressedSize: compressedSize, method: method, headerOffset: offset))
             p += 46 + nameLength + extraLength + commentLength
         }
         return items
@@ -180,7 +185,7 @@ public enum StoredZip {
             if cancelled() { throw EngineError.cancelled }
             guard !item.name.hasSuffix("/"), allowed.contains(item.name) else { throw EngineError.message("モデルZIPに不正なファイルがあります: \(item.name)") }
             guard !names.contains(item.name) else { throw EngineError.message("ZIPに同名のファイルがあります") }
-            guard item.method == 0 else { throw EngineError.message("モデルZIPは無圧縮（STORED）形式である必要があります") }
+            guard item.method == 0 || item.method == 8 else { throw EngineError.message("モデルZIPの圧縮形式に対応していません") }
             guard item.size <= limit(item.name) else { throw EngineError.message("モデルZIPが大きすぎます") }
             handle.seek(toFileOffset: UInt64(item.headerOffset))
             let header = [UInt8](handle.readData(ofLength: 30))
@@ -191,18 +196,74 @@ public enum StoredZip {
             FileManager.default.createFile(atPath: destination.path, contents: nil)
             let out = try FileHandle(forWritingTo: destination)
             defer { try? out.close() }
-            var remaining = item.size
-            while remaining > 0 {
-                if cancelled() { throw EngineError.cancelled }
-                let chunk = handle.readData(ofLength: Int(min(remaining, 1 << 20)))
-                if chunk.isEmpty { throw EngineError.message("モデルZIPが途中で終わっています") }
-                out.write(chunk)
-                remaining -= Int64(chunk.count)
-                total += Int64(chunk.count)
-                guard total <= totalLimit else { throw EngineError.message("モデルZIPが大きすぎます") }
+            if item.method == 8 {
+                try inflate(handle, compressedSize: item.compressedSize, size: item.size, to: out, cancelled: cancelled) { count in
+                    total += count
+                    guard total <= totalLimit else { throw EngineError.message("モデルZIPが大きすぎます") }
+                }
+            } else {
+                guard item.compressedSize == item.size else { throw EngineError.message("モデルZIPが壊れています") }
+                var remaining = item.size
+                while remaining > 0 {
+                    if cancelled() { throw EngineError.cancelled }
+                    let chunk = handle.readData(ofLength: Int(min(remaining, 1 << 20)))
+                    if chunk.isEmpty { throw EngineError.message("モデルZIPが途中で終わっています") }
+                    out.write(chunk)
+                    remaining -= Int64(chunk.count)
+                    total += Int64(chunk.count)
+                    guard total <= totalLimit else { throw EngineError.message("モデルZIPが大きすぎます") }
+                }
             }
             names.append(item.name)
         }
         return names
+    }
+    /// Inflates one raw-DEFLATE entry ([compressedSize] bytes at the handle's position) into [out]; the result must be
+    /// exactly [size] bytes. [written] is told about every piece written (for the total-size limit).
+    static func inflate(_ handle: FileHandle, compressedSize: Int64, size: Int64, to out: FileHandle,
+                        cancelled: () -> Bool, written: (Int64) throws -> Void) throws {
+        #if canImport(Compression)
+        let capacity = 1 << 20
+        let source = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        let destination = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
+        let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        defer { source.deallocate(); destination.deallocate(); stream.deallocate() }
+        guard compression_stream_init(stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+            throw EngineError.message("モデルZIPを展開できません")
+        }
+        defer { compression_stream_destroy(stream) }
+        stream.pointee.src_ptr = UnsafePointer(source)
+        stream.pointee.src_size = 0
+        stream.pointee.dst_ptr = destination
+        stream.pointee.dst_size = capacity
+        var unread = compressedSize, produced: Int64 = 0
+        while true {
+            if cancelled() { throw EngineError.cancelled }
+            if stream.pointee.src_size == 0 && unread > 0 {
+                let chunk = handle.readData(ofLength: Int(min(unread, Int64(capacity))))
+                if chunk.isEmpty { throw EngineError.message("モデルZIPが途中で終わっています") }
+                chunk.copyBytes(to: source, count: chunk.count)
+                stream.pointee.src_ptr = UnsafePointer(source)
+                stream.pointee.src_size = chunk.count
+                unread -= Int64(chunk.count)
+            }
+            let status = compression_stream_process(stream, unread == 0 ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0)
+            guard status != COMPRESSION_STATUS_ERROR else { throw EngineError.message("モデルZIPが壊れています") }
+            let count = capacity - stream.pointee.dst_size
+            if count > 0 {
+                produced += Int64(count)
+                guard produced <= size else { throw EngineError.message("モデルZIPが壊れています") }
+                out.write(Data(bytes: destination, count: count))
+                try written(Int64(count))
+                stream.pointee.dst_ptr = destination
+                stream.pointee.dst_size = capacity
+            }
+            if status == COMPRESSION_STATUS_END { break }
+            if count == 0 && stream.pointee.src_size == 0 && unread == 0 { throw EngineError.message("モデルZIPが途中で終わっています") }
+        }
+        guard produced == size else { throw EngineError.message("モデルZIPが壊れています") }
+        #else
+        throw EngineError.message("この環境では圧縮されたモデルZIPを展開できません")
+        #endif
     }
 }

@@ -50,8 +50,21 @@ final class ModelPackTests: XCTestCase {
         XCTAssertTrue(ModelPack.isReady(root.appendingPathComponent(ModelProfile.mfMixed8.directory), profile: .mfMixed8))
     }
 
+    /// The published packs are DEFLATE-compressed; the large one inflates across several 1 MB input/output pieces.
+    func testDeflatedPacksAreInstalled() throws {
+        #if !canImport(Compression)
+        throw XCTSkip("DEFLATE extraction uses Apple's Compression framework")
+        #else
+        for name in ["pack_deflated.zip", "pack_deflated_large.zip"] {
+            let (root, error) = try install(name)
+            XCTAssertNil(error, name)
+            XCTAssertTrue(ModelPack.isReady(root.appendingPathComponent(ModelProfile.mfMixed8.directory), profile: .mfMixed8), name)
+        }
+        #endif
+    }
+
     func testBadPacksAreRejectedAndLeaveNothingBehind() throws {
-        for name in ["pack_badhash.zip", "pack_deflated.zip", "pack_extra_file.zip", "pack_missing.zip"] {
+        for name in ["pack_badhash.zip", "pack_extra_file.zip", "pack_missing.zip", "pack_deflated_badhash.zip", "pack_deflated_corrupt.zip"] {
             let (root, error) = try install(name)
             XCTAssertNotNil(error, name)
             XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(ModelProfile.mfMixed8.directory).path), name)
