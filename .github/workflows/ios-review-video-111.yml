@@ -1,5 +1,5 @@
 name: iOS 1.0 (111) review walkthrough video (simulator)
-# Runs on pushes that change this file. (run 12: macOS 15 runner with an iOS 18 simulator, because the iOS 26 simulator's file picker cannot hand a file placed from the Mac to apps (resolver error -1012); run 11: taps the app's retry button if the runner's network times out; run 10: team ID set so the simulator build carries an application identifier, which the file picker needs to hand files to the app; run 9: simulator restarted after placing the voice file so Files indexes it; checks the picker closes; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
+# Runs on pushes that change this file. (run 13: adds the UI test runner's missing bundle ID under Xcode 16.4; run 12: macOS 15 runner with an iOS 18 simulator, because the iOS 26 simulator's file picker cannot hand a file placed from the Mac to apps (resolver error -1012); run 11: taps the app's retry button if the runner's network times out; run 10: team ID set so the simulator build carries an application identifier, which the file picker needs to hand files to the app; run 9: simulator restarted after placing the voice file so Files indexes it; checks the picker closes; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
 
 # Records the real app on an iOS Simulator for App Review: model download, voice registration from an
 # audio file, speech generation, player, voices and settings. Simulators record no audio track.
@@ -75,6 +75,15 @@ jobs:
           find "$RUNNER_TEMP/dd" -name '*Entitlements-Simulated.plist' -path '*VoiceClone*' -exec sh -c 'echo "== $1"; cat "$1"' _ {} \;
           app=$(find "$RUNNER_TEMP/dd/Build/Products" -maxdepth 2 -name 'VoiceClone.app' | head -1)
           codesign -d --entitlements - "$app" 2>&1 | tail -20 || true
+          # Xcode 16.4 left the UI test runner without a bundle ID in run 12; add it if missing.
+          runner="$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator/VoiceCloneUITests-Runner.app"
+          plutil -p "$runner/Info.plist" | head -40 || true
+          if ! /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$runner/Info.plist" >/dev/null 2>&1; then
+            /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.fusena.henseiki.uitests.xctrunner" "$runner/Info.plist"
+            codesign --force --sign - --preserve-metadata=entitlements "$runner" || codesign --force --sign - "$runner"
+            echo "runner bundle ID added"
+          fi
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$runner/Info.plist" || true
       - name: Record the walkthrough
         timeout-minutes: 35
         run: |
