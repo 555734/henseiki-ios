@@ -161,7 +161,23 @@ final class DemoRecordingTests: XCTestCase {
         tap("始める")
         log("downloading the model")
         shot("download-start")
-        XCTAssertTrue(waitFor("あなたの声を登録します", 600), "model setup did not finish")
+        // The runner's network sometimes times out; the app then shows its own retry button.
+        var ready = false
+        for attempt in 1...4 where !ready {
+            let deadline = Date().addingTimeInterval(600)
+            while Date() < deadline {
+                if app.staticTexts["あなたの声を登録します"].exists { ready = true; break }
+                let retry = app.buttons["もう一度試す"]
+                if retry.exists && retry.isHittable {
+                    log("download error shown, retry \(attempt)")
+                    shot("download-error-\(attempt)")
+                    retry.tap()
+                    break
+                }
+                sleep(2)
+            }
+        }
+        XCTAssertTrue(ready, "model setup did not finish")
         sleep(3)
 
         // Register a voice from an audio file

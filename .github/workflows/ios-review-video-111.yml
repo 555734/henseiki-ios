@@ -1,5 +1,5 @@
 name: iOS 1.0 (111) review walkthrough video (simulator)
-# Runs on pushes that change this file. (run 10: team ID set so the simulator build carries an application identifier, which the file picker needs to hand files to the app; run 9: simulator restarted after placing the voice file so Files indexes it; checks the picker closes; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
+# Runs on pushes that change this file. (run 11: taps the app's retry button if the runner's network times out; run 10: team ID set so the simulator build carries an application identifier, which the file picker needs to hand files to the app; run 9: simulator restarted after placing the voice file so Files indexes it; checks the picker closes; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
 
 # Records the real app on an iOS Simulator for App Review: model download, voice registration from an
 # audio file, speech generation, player, voices and settings. Simulators record no audio track.
