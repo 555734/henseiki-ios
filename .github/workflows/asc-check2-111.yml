@@ -1,0 +1,26 @@
+name: iOS 1.0 check what blocks submission, then retry
+on:
+  push:
+    branches: [release/ios-111]
+    paths: ['.github/workflows/asc-check2-111.yml']
+permissions:
+  contents: read
+concurrency:
+  group: asc-6833313915
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q "PyJWT[crypto]==2.10.1"
+      - run: python3 scripts/asc_check2_111.py
+      - name: Retry submit (settings from 09:10Z may need time)
+        env:
+          SUBMIT_ONLY: "1"
+          SUBMIT_TRIES: "12"
+        run: python3 scripts/asc_submit_111.py
