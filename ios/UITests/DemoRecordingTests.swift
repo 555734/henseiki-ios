@@ -46,6 +46,24 @@ final class DemoRecordingTests: XCTestCase {
         return false
     }
 
+    /// Opens the voice screen from the home screen. Run 5 tapped the link once and the screen never changed, so this
+    /// records what the test saw (element tree, frame, hittable) and tries again, also by coordinate.
+    private func openVoiceScreen() -> Bool {
+        guard waitFor("声を登録する", 15) else { return false }
+        let link = element("声を登録する")
+        log("register link type=\(link.elementType.rawValue) hittable=\(link.isHittable) frame=\(link.frame)")
+        try? app.debugDescription.write(toFile: "/tmp/demo-shots/tree-home.txt", atomically: true, encoding: .utf8)
+        for attempt in 1...3 {
+            log("tap 声を登録する (attempt \(attempt))")
+            if attempt == 2 { link.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            else if attempt == 3 { app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "声を登録")).firstMatch.tap() }
+            else { link.tap() }
+            if waitFor("音声ファイルを選ぶ", 10) { return true }
+            try? app.debugDescription.write(toFile: "/tmp/demo-shots/tree-after-\(attempt).txt", atomically: true, encoding: .utf8)
+        }
+        return false
+    }
+
     private func tap(_ label: String, wait timeout: TimeInterval = 15) {
         guard waitFor(label, timeout) else { return }
         log("tap \(label)")
@@ -96,7 +114,7 @@ final class DemoRecordingTests: XCTestCase {
         sleep(3)
 
         // Register a voice from an audio file
-        tap("声を登録する")
+        guard openVoiceScreen() else { XCTFail("the voice screen did not open"); shot("end"); return }
         tap("音声ファイルを選ぶ")
         tap("はい、使います")
         tap("音声ファイルを選ぶ")
