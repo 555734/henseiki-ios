@@ -1,5 +1,5 @@
 name: iOS 1.0 (111) review walkthrough video (simulator)
-# Runs on pushes that change this file. (run 7: file picker found by any element type, Browse by position as fallback; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
+# Runs on pushes that change this file. (run 8: checks the file picker closes, retries on the cell and icon, keeps the simulator log; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
 
 # Records the real app on an iOS Simulator for App Review: model download, voice registration from an
 # audio file, speech generation, player, voices and settings. Simulators record no audio track.
@@ -80,6 +80,8 @@ jobs:
           kill -INT $rec; wait $rec || true
           grep -E "DEMO |error|failed|passed|Test Case" "$RUNNER_TEMP/test.log" | tail -80 | tee "$RUNNER_TEMP/steps.txt"
           xcrun simctl io "$udid" screenshot "$RUNNER_TEMP/last.png" || true
+          xcrun simctl spawn "$udid" log show --last 40m --style compact --predicate 'process CONTAINS[c] "VoiceClone" OR process CONTAINS[c] "DocumentManager" OR process CONTAINS[c] "fileprovider" OR subsystem CONTAINS[c] "fileprovider" OR subsystem CONTAINS[c] "DocumentManager"' > /tmp/demo-shots/sim.log 2>&1 || true
+          wc -l /tmp/demo-shots/sim.log || true
           ls -l "$RUNNER_TEMP/review.mp4"
           echo "test exit $status"
       - name: Encrypt the video

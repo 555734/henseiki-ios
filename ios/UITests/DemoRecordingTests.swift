@@ -125,9 +125,22 @@ final class DemoRecordingTests: XCTestCase {
         try? app.debugDescription.write(toFile: "/tmp/demo-shots/tree-picker-browse.txt", atomically: true, encoding: .utf8)
         _ = tapFirst(["このiPhone内", "On My iPhone"], wait: 6)
         shot("picker-location")
-        let picked = tapFirst([name], wait: 15)
-        shot("picker-file")
-        return picked
+        // Run 7: a tap on the file's name opened it (its date changed) but the picker stayed. Check that the picker
+        // closes; otherwise try the cell, then the icon, and keep a still of each try.
+        func pickerOpen() -> Bool { roots.contains { $0.staticTexts["On My iPhone"].exists || $0.staticTexts["このiPhone内"].exists } }
+        guard tapFirst([name], wait: 15) else { shot("picker-file"); return false }
+        for attempt in 1...3 {
+            let deadline = Date().addingTimeInterval(10)
+            while Date() < deadline && pickerOpen() { sleep(1) }
+            shot("picker-file-\(attempt)")
+            if !pickerOpen() { log("picker closed after try \(attempt)"); return true }
+            log("picker still open after try \(attempt)")
+            try? app.debugDescription.write(toFile: "/tmp/demo-shots/tree-picker-file-\(attempt).txt", atomically: true, encoding: .utf8)
+            let cell = roots.lazy.map { $0.cells.matching(NSPredicate(format: "identifier BEGINSWITH %@ OR label BEGINSWITH %@", name, name)).firstMatch }.first { $0.exists }
+            if attempt == 1, let cell { log("tap cell"); cell.tap() }
+            else if let cell { log("tap icon"); cell.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap() }
+        }
+        return false
     }
 
 
