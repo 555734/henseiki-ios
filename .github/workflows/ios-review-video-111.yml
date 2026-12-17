@@ -1,5 +1,5 @@
 name: iOS 1.0 (111) review walkthrough video (simulator)
-# Runs on pushes that change this file. (run 13: adds the UI test runner's missing bundle ID under Xcode 16.4; run 12: macOS 15 runner with an iOS 18 simulator, because the iOS 26 simulator's file picker cannot hand a file placed from the Mac to apps (resolver error -1012); run 11: taps the app's retry button if the runner's network times out; run 10: team ID set so the simulator build carries an application identifier, which the file picker needs to hand files to the app; run 9: simulator restarted after placing the voice file so Files indexes it; checks the picker closes; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
+# Runs on pushes that change this file. (run 14: Xcode 26 with an iOS 18 simulator, because the iOS 26 simulator's file picker cannot hand a file placed from the Mac to apps (resolver error -1012); run 11: taps the app's retry button if the runner's network times out; run 10: team ID set so the simulator build carries an application identifier, which the file picker needs to hand files to the app; run 9: simulator restarted after placing the voice file so Files indexes it; checks the picker closes; build 112 source, which unpacks the published DEFLATE model pack; ad-hoc signed for background downloads)
 
 # Records the real app on an iOS Simulator for App Review: model download, voice registration from an
 # audio file, speech generation, player, voices and settings. Simulators record no audio track.
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   video:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +28,15 @@ jobs:
           xcodebuild -version
           xcrun simctl list runtimes
           xcrun simctl list devices available | grep -E "iPhone 1[67] Pro " | head -3
-          udid=$(xcrun simctl list devices available | grep -E "iPhone 1[67] Pro \(" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          # The iOS 26 simulator's file picker cannot hand a file placed from the Mac to apps
+          # (FileProvider resolver error -1012, runs 9-11), so record on an iOS 18 simulator.
+          rt=$(xcrun simctl list runtimes -j | jq -r '.runtimes[] | select(.isAvailable and (.version|startswith("18."))) | .identifier' | tail -1)
+          if [ -z "$rt" ]; then
+            xcodebuild -downloadPlatform iOS -buildVersion 18.6 || xcodebuild -downloadPlatform iOS -buildVersion 18.5
+            rt=$(xcrun simctl list runtimes -j | jq -r '.runtimes[] | select(.isAvailable and (.version|startswith("18."))) | .identifier' | tail -1)
+          fi
+          echo "runtime: $rt"
+          udid=$(xcrun simctl create "Review iPhone 16 Pro" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro "$rt")
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
           prefs=~/Library/Developer/CoreSimulator/Devices/$udid/data/Library/Preferences/.GlobalPreferences.plist
           mkdir -p "$(dirname "$prefs")"
@@ -75,15 +83,6 @@ jobs:
           find "$RUNNER_TEMP/dd" -name '*Entitlements-Simulated.plist' -path '*VoiceClone*' -exec sh -c 'echo "== $1"; cat "$1"' _ {} \;
           app=$(find "$RUNNER_TEMP/dd/Build/Products" -maxdepth 2 -name 'VoiceClone.app' | head -1)
           codesign -d --entitlements - "$app" 2>&1 | tail -20 || true
-          # Xcode 16.4 left the UI test runner without a bundle ID in run 12; add it if missing.
-          runner="$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator/VoiceCloneUITests-Runner.app"
-          plutil -p "$runner/Info.plist" | head -40 || true
-          if ! /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$runner/Info.plist" >/dev/null 2>&1; then
-            /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string com.fusena.henseiki.uitests.xctrunner" "$runner/Info.plist"
-            codesign --force --sign - --preserve-metadata=entitlements "$runner" || codesign --force --sign - "$runner"
-            echo "runner bundle ID added"
-          fi
-          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$runner/Info.plist" || true
       - name: Record the walkthrough
         timeout-minutes: 35
         run: |
