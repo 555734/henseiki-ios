@@ -1,5 +1,5 @@
 name: iOS 1.0 (111) review walkthrough video (simulator)
-# Runs on pushes that change this file. (run 3: shorter waits)
+# Runs on pushes that change this file. (run 4: ad-hoc signed, as Xcode does for simulators; an unsigned app cannot use background downloads)
 
 # Records the real app on an iOS Simulator for App Review: model download, voice registration from an
 # audio file, speech generation, player, voices and settings. Simulators record no audio track.
@@ -61,7 +61,7 @@ jobs:
         run: |
           cd ios
           xcodebuild build-for-testing -project VoiceClone.xcodeproj -scheme VoiceClone -configuration Release \
-            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO | tail -20
+            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= CODE_SIGNING_REQUIRED=YES CODE_SIGNING_ALLOWED=YES | tail -20
       - name: Record the walkthrough
         timeout-minutes: 35
         run: |
@@ -73,7 +73,7 @@ jobs:
           set +e
           TEST_RUNNER_DEMO_RECORDING=1 SIMCTL_CHILD_DEMO_RECORDING=1 xcodebuild test-without-building -project VoiceClone.xcodeproj -scheme VoiceClone \
             -configuration Release -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/dd" -parallel-testing-enabled NO \
-            -only-testing:VoiceCloneUITests/DemoRecordingTests CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/test.log" 2>&1
+            -only-testing:VoiceCloneUITests/DemoRecordingTests CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= CODE_SIGNING_REQUIRED=YES CODE_SIGNING_ALLOWED=YES > "$RUNNER_TEMP/test.log" 2>&1
           status=$?
           set -e
           sleep 3
