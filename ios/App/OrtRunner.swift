@@ -211,6 +211,11 @@ final class EngineHost {
     private var runner: OrtRunner?
     private var engine: IrodoriEngine?
     private var loaded: EngineConfig?
+    /// v5: irodori-cpu, opened once per model and threads (its voice follows the configuration's latent).
+    private var v5: IrodoriCpu?
+    private var v5Key: String?
+    private var v5LatentFile: URL?
+    private var v5Latent: [Float]?
 
     /// Runs [work] on the engine queue with an engine for the configuration [config] gives (loaded on first use and
     /// whenever the configuration changes). [config] itself runs on the engine queue (it may prepare files).
@@ -219,16 +224,17 @@ final class EngineHost {
             queue.async {
                 do {
                     let wanted = try config()
-                    if self.engine == nil || self.loaded != wanted {
+                    if self.engine == nil || self.loaded?.ortPart != wanted.ortPart {
                         self.engine = nil; self.runner = nil; self.loaded = nil
                         let runner = try OrtRunner(modelURL: wanted.modelURL, threads: wanted.threads)
                         let tokenizer = try UnigramTokenizer.load(wanted.directory.appendingPathComponent("tokenizer.json"))
                         self.runner = runner
                         self.engine = IrodoriEngine(runner: runner, tokenizer: tokenizer, flow: wanted.flow, lowMemory: wanted.lowMemory,
                                                     lightDecoder: wanted.lightDecoder != nil)
-                        self.loaded = wanted
                     }
+                    self.loaded = wanted
                     self.runner?.resetCancel()
+                    try self.prepareV5(wanted)
                     continuation.resume(returning: try work(self.engine!, self.runner!, wanted))
                 } catch { continuation.resume(throwing: error) }
             }
@@ -242,8 +248,29 @@ final class EngineHost {
         }
     }
 
-    /// Stops the work in progress. Safe to call from any thread.
-    func cancel() { runner?.cancel() }
+    /// On the engine queue: irodori-cpu for [config]'s v5 model with its voice, or none.
+    private func prepareV5(_ config: EngineConfig) throws {
+        guard let model = config.v5Model, let latentFile = config.v5Latent else {
+            engine?.latentSource = nil
+            return
+        }
+        let low = config.lowMemory || SpeedSetup.v5LowMemory
+        let key = "\(model.path)|\(config.threads)|\(low)"
+        if v5 == nil || v5Key != key {
+            v5 = nil
+            v5 = try IrodoriCpu(model: model, threads: config.threads, lowMemory: low)
+            v5Key = key
+        }
+        if v5LatentFile != latentFile || v5Latent == nil {
+            guard let latent = IrodoriV5.readLatent(latentFile) else { throw EngineError.message("声の情報を読み込めませんでした。声を登録し直してください") }
+            v5Latent = latent; v5LatentFile = latentFile
+        }
+        try v5!.useVoice(v5Latent!, cancelled: { false })
+        engine?.latentSource = v5
+    }
 
-    func unload() { queue.async { self.engine = nil; self.runner = nil; self.loaded = nil } }
+    /// Stops the work in progress. Safe to call from any thread.
+    func cancel() { runner?.cancel(); v5?.cancel() }
+
+    func unload() { queue.async { self.engine = nil; self.runner = nil; self.loaded = nil; self.v5 = nil; self.v5Key = nil } }
 }

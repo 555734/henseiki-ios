@@ -29,6 +29,8 @@ public final class IrodoriEngine {
     private var emptyCaption: (state: [Float], length: Int)?
 
     public static let lightDecoderGraph = "light_decoder"
+    /// v5 ([IrodoriV5]): set by the app while speed-first runs on irodori-cpu; every sentence's latent comes from it.
+    public var latentSource: LatentSource?
 
     public init(runner: GraphRunner, tokenizer: UnigramTokenizer, flow: FlowKind = .mf, lowMemory: Bool = false, lightDecoder: Bool = false) {
         self.runner = runner; self.tokenizer = tokenizer; self.flow = flow; self.lowMemory = lowMemory; self.lightDecoder = lightDecoder
@@ -47,6 +49,12 @@ public final class IrodoriEngine {
 
     /// Turns reference recordings (mono, 48 kHz) into a voice.
     public func enroll(clips48k: [[Float]], cancelled: () -> Bool = { false }, log: (String) -> Void = { _ in }) throws -> Voice {
+        try enrollWithLatent(clips48k: clips48k, cancelled: cancelled, log: log).voice
+    }
+
+    /// [enroll], and the whole enrolment latent (at most 120 s) the v5 engine makes its voices from ([IrodoriV5]; its
+    /// speaker encoder pads its last patch, while the v4.1 speaker encoder takes whole patches of 4 frames, as before).
+    public func enrollWithLatent(clips48k: [[Float]], cancelled: () -> Bool = { false }, log: (String) -> Void = { _ in }) throws -> (voice: Voice, latent: [Float]) {
         var latents = [[Float]]()
         var frames = 0
         // nothing past the first 120 s of latent is used (below), so later audio is not encoded (Android build 136)
@@ -60,16 +68,17 @@ public final class IrodoriEngine {
             log("参照 \(i + 1)/\(clips48k.count) をエンコード")
         }
         done("dacvae_encode")
-        let n = min(frames, 120 * AudioDsp.sampleRate / hop) / 4 * 4 // speaker_patch_size = 4
-        guard n >= 4 else { throw EngineError.message("参照音声が短すぎます") }
-        var cat = [Float](repeating: 0, count: n * latentSize)
+        var whole = [Float](repeating: 0, count: min(frames, most) * latentSize)
         var offset = 0
         for latent in latents {
-            let k = min(latent.count, cat.count - offset)
-            for i in 0..<k { cat[offset + i] = latent[i] }
+            let k = min(latent.count, whole.count - offset)
+            for i in 0..<k { whole[offset + i] = latent[i] }
             offset += k
-            if offset >= cat.count { break }
+            if offset >= whole.count { break }
         }
+        let n = min(frames, 120 * AudioDsp.sampleRate / hop) / 4 * 4 // speaker_patch_size = 4
+        guard n >= 4 else { throw EngineError.message("参照音声が短すぎます") }
+        let cat = Array(whole.prefix(n * latentSize))
         let outputs = try runner.run("speaker_encoder", inputs: [
             "ref_latent": .float(cat, [1, n, latentSize]), "mask": .float([Float](repeating: 1, count: n), [1, n]),
         ])
@@ -77,7 +86,7 @@ public final class IrodoriEngine {
         let mask = try named(outputs, "speaker_mask")
         done("speaker_encoder")
         let seconds = Float(clips48k.reduce(0) { $0 + $1.count }) / Float(AudioDsp.sampleRate)
-        return Voice(state: state.floats, len: state.dim(1), mask: mask.floats, refSeconds: seconds)
+        return (Voice(state: state.floats, len: state.dim(1), mask: mask.floats, refSeconds: seconds), whole)
     }
 
     /// The Android app's build 136 (the user: 「新しく声を登録しようとしたらスマホが落ちます」): the encoder's memory grows with
@@ -158,11 +167,23 @@ public final class IrodoriEngine {
     /// Synthesises one sentence. Audio is delivered through [onAudio] chunk by chunk (first chunk 0.5–1 s, then 3 s) so
     /// playback can start before the whole sentence is decoded.
     /// [stage] reports where the sentence is (as in the Android app: text, voice by flow step, wave by decoded audio).
-    public func synth(voice: Voice, text: String, steps: Int? = nil, seed: Int64 = 0, cancelled: () -> Bool = { false },
+    /// With [latents] (v5, [IrodoriV5]) the sentence's latent comes from there instead of the v4.1 graphs, and the light
+    /// decoder makes it audible with the same chunks and the same tail cut (the flattening point) as v4.1 speed-first.
+    public func synth(voice: Voice, text: String, steps: Int? = nil, seed: Int64 = 0, latents: LatentSource? = nil, cancelled: () -> Bool = { false },
                       stage: (SynthesisStage, Double) -> Void = { _, _ in }, onAudio: ([Float]) throws -> Void) throws -> Stats {
         var stats = Stats()
         let started = Date()
         func ms(_ since: Date) -> Int { max(0, Int(Date().timeIntervalSince(since) * 1000)) }
+        if let latents = latents ?? latentSource {
+            stage(.text, 0)
+            stage(.voice, 0)
+            // irodori-cpu normalizes the text itself (the Android app passes the sentence as it is)
+            let made = try latents.latent(text: text, seed: seed, cancelled: cancelled)
+            if cancelled() { throw EngineError.cancelled }
+            stats.frames = made.frames
+            stats.ditMs = ms(started)
+            return try decodeSentence(made.latent, frames: made.frames, started: started, stats: stats, cancelled: cancelled, stage: stage, onAudio: onAudio)
+        }
         let steps = steps ?? (flow == .rf ? 40 : 4)
         stage(.text, 0)
         let (caption, captionLength) = try captionState()
@@ -222,7 +243,14 @@ public final class IrodoriEngine {
         }
         done("dit_step")
         stats.ditMs = ms(ditStart)
+        return try decodeSentence(x, frames: frames, started: started, stats: stats, cancelled: cancelled, stage: stage, onAudio: onAudio)
+    }
 
+    /// The decode part of [synth]: the latent up to its flattening point, in chunks, as they are ready.
+    private func decodeSentence(_ x: [Float], frames: Int, started: Date, stats: Stats, cancelled: () -> Bool,
+                                stage: (SynthesisStage, Double) -> Void, onAudio: ([Float]) throws -> Void) throws -> Stats {
+        var stats = stats
+        func ms(_ since: Date) -> Int { max(0, Int(Date().timeIntervalSince(since) * 1000)) }
         let keep = IrodoriEngine.flatteningPoint(x, frames: frames).map { $0 > 0 ? min(frames, $0) : frames } ?? frames
         let decodeStart = Date()
         var outputTime = 0

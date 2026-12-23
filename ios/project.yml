@@ -10,7 +10,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "1.0"
+    MARKETING_VERSION: "1.1"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: ""            # set your Apple Developer team ID (or choose it in Xcode > Signing & Capabilities)
     CODE_SIGN_STYLE: Automatic
@@ -38,6 +38,43 @@ targets:
         type: group
         buildPhase: resources
         excludes: ["README.md"]
+      # the new engine (v5): irodori-cpu (Apache-2.0) and its C bridge, built as the Android app builds it for ARM64:
+      # the neon set at ARMv8.0 (shared by the others), each faster set's tiles alone with its instructions, and no
+      # contraction of products and sums into FMAs the code does not write
+      - path: Native
+        excludes:
+          - "irodori/README.md"
+          - "irodori/LICENSE"
+          - "irodori/src/kernels/dotprod-tiles*.cpp"
+          - "irodori/src/kernels/neon-tiles-a55.cpp"
+          - "irodori/src/kernels/neon-tiles-a78.cpp"
+          - "irodori/src/kernels/i8mm-tiles.cpp"
+          - "irodori/src/kernels/sme*.cpp"
+          # not part of the library the bridge uses (irodori-cpu's command line, voice files, WAV and JSON writers)
+          - "irodori/src/json.cpp"
+          - "irodori/src/options.cpp"
+          - "irodori/src/speaking.cpp"
+          - "irodori/src/voice-file.cpp"
+          - "irodori/src/wav.cpp"
+          - "irodori/src/audio/pcm.cpp"
+          - "irodori/src/unicode-data.inc"
+        compilerFlags: ["-O3", "-DNDEBUG", "-ffp-contract=off", "-fvisibility=hidden", "-Wno-unused-parameter", "-Wno-shorten-64-to-32", "-Wno-comma"]
+      # its license text, shown under ライセンス・出典
+      - path: Native/irodori/LICENSE
+        buildPhase: resources
+        group: App/Resources
+      - path: Native/irodori/src/kernels/dotprod-tiles.cpp
+        compilerFlags: ["-O3", "-DNDEBUG", "-ffp-contract=off", "-fvisibility=hidden", "-march=armv8.2-a+dotprod"]
+      - path: Native/irodori/src/kernels/dotprod-tiles-a55.cpp
+        compilerFlags: ["-O3", "-DNDEBUG", "-ffp-contract=off", "-fvisibility=hidden", "-march=armv8.2-a+dotprod"]
+      - path: Native/irodori/src/kernels/dotprod-tiles-a78.cpp
+        compilerFlags: ["-O3", "-DNDEBUG", "-ffp-contract=off", "-fvisibility=hidden", "-march=armv8.2-a+dotprod"]
+      - path: Native/irodori/src/kernels/neon-tiles-a55.cpp
+        compilerFlags: ["-O3", "-DNDEBUG", "-ffp-contract=off", "-fvisibility=hidden", "-march=armv8.2-a+dotprod"]
+      - path: Native/irodori/src/kernels/neon-tiles-a78.cpp
+        compilerFlags: ["-O3", "-DNDEBUG", "-ffp-contract=off", "-fvisibility=hidden", "-march=armv8.2-a+dotprod"]
+      - path: Native/irodori/src/kernels/i8mm-tiles.cpp
+        compilerFlags: ["-O3", "-DNDEBUG", "-ffp-contract=off", "-fvisibility=hidden", "-march=armv8.2-a+dotprod+i8mm+bf16"]
     dependencies:
       - package: VoiceCloneCore
         product: VoiceCloneCore
@@ -52,6 +89,10 @@ targets:
         ENABLE_BITCODE: NO
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_OBJC_BRIDGING_HEADER: App/VoiceClone-Bridging-Header.h
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/Native", "$(SRCROOT)/Native/irodori/src"]
+        CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+        GCC_ENABLE_CPP_EXCEPTIONS: YES
+        GCC_ENABLE_CPP_RTTI: YES
         # the ONNX Runtime framework is a static C++ library (its Core ML part uses SQLite and zlib)
         OTHER_LDFLAGS: ["-lc++", "-lsqlite3", "-lz", "-weak_framework", "CoreML"]
     info:

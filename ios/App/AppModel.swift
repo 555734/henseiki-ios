@@ -78,7 +78,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var liveTick = 0
     @Published private(set) var timeline: SentenceTimeline?
     /// Speed-first (the default) or quality-first.
-    @Published var speedFirst: Bool { didSet { setup.speedRequested = speedFirst; schedulePrefetch() } }
+    @Published var speedFirst: Bool { didSet { setup.speedRequested = speedFirst; refreshV5(); schedulePrefetch() } }
     /// The library's readings, newest first, and the one the normal player holds.
     @Published private(set) var libraryEntries: [ReadingLibrary.Entry] = []
     @Published private(set) var currentEntryId: String?
@@ -96,6 +96,11 @@ final class AppModel: ObservableObject {
     @Published var guidePage: Int { didSet { defaults.set(guidePage, forKey: "onboarding_page") } }
     /// The guide's last button asks the home screen to open the voice screen.
     @Published var openVoiceScreen = false
+    /// v5 (the new engine): its download ("" when idle) and why speed-first does not run on it (nil when it does).
+    @Published private(set) var v5Download = ""
+    @Published private(set) var v5Blocker: String?
+    @Published private(set) var v5ModelReady = false
+    private var v5Task: Task<Void, Never>?
 
     init() {
         termsAccepted = UserDefaults.standard.integer(forKey: "terms_version") >= LegalTexts.version
@@ -113,6 +118,8 @@ final class AppModel: ObservableObject {
         }
         library = VoiceLibrary(directory: paths.voices, activeFile: paths.voiceFile)
         readings = ReadingLibrary(directory: paths.library)
+        setup.v5Root = paths.root
+        setup.voiceFile = paths.voiceFile
         clipStore = ClipStore(directory: paths.clips)
         #if DEBUG
         demoScene = ProcessInfo.processInfo.environment["DEMO_SCENE"]
@@ -123,6 +130,7 @@ final class AppModel: ObservableObject {
         restoreLastAudio()
         refreshLibrary()
         importCacheOnce()
+        refreshV5()
         prefetchText.set(text)
         let positions = self.positions
         player.stopped = { url, position, duration, ended in
@@ -217,7 +225,9 @@ final class AppModel: ObservableObject {
     var modelReady: Bool { modelState == .ready }
     var canStartDownload: Bool { switch modelState { case .missing, .failed: return true; default: return false } }
     var canSpeak: Bool { modelReady && voiceReady && !isBusy && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    var settingsLine: String { setup.describe(profile: profile) }
+    var settingsLine: String {
+        setup.describe(profile: profile) + (setup.choice.speedFirst && v5Blocker == nil ? "・新しいエンジン（v5）" : "")
+    }
     var canRegister: Bool { modelReady && !isBusy && !isRecording && clipSeconds >= 3 }
     var activeVoiceName: String { voices.first { $0.id == activeVoiceId }?.name ?? "" }
     var suggestedFileName: String { ReadingName.file(lastAudioTitle) }
@@ -301,7 +311,7 @@ final class AppModel: ObservableObject {
 
     func switchVoice(_ id: String) {
         guard !isBusy, let entry = library.activate(id) else { return }
-        refreshVoices()
+        refreshVoices(); refreshV5()
         status = "声を「\(entry.name)」に切り替えました"
     }
 
@@ -311,6 +321,11 @@ final class AppModel: ObservableObject {
         guard !isBusy else { return }
         library.delete(id)
         refreshVoices()
+        // a deleted voice's v5 latent goes with it
+        var keep = Set(library.list().map(\.sha256))
+        if let data = try? Data(contentsOf: paths.voiceFile) { keep.insert(SHA256Hasher.hex(of: data)) }
+        IrodoriV5.prune(root: paths.root, keepVoiceShas: keep)
+        refreshV5()
     }
 
     // MARK: - recording and registration
@@ -369,11 +384,16 @@ final class AppModel: ObservableObject {
             defer { isBusy = false; resumePrefetch() }
             do {
                 let clips = try clipStore.load()
-                let voice = try await host.run(config: { setup.config(profile: profile, directory: directory) }) { engine, _, _ in try engine.enroll(clips48k: clips) }
-                try voice.encoded().write(to: paths.voiceFile, options: .atomic)
+                let (voice, latent) = try await host.run(config: { setup.config(profile: profile, directory: directory) }) { engine, _, _ in
+                    try engine.enrollWithLatent(clips48k: clips)
+                }
+                let voiceData = voice.encoded()
+                // the new engine (v5) makes its voices from the recording's latent (kept under the voice's SHA-256)
+                try? IrodoriV5.saveLatent(root: paths.root, voiceData: voiceData, latent: latent)
+                try voiceData.write(to: paths.voiceFile, options: .atomic)
                 library.sync(source: "registered")
                 clipStore.clear(); promptIndex = 0; defaults.set(0, forKey: "prompt_index")
-                refreshClips(); refreshVoices()
+                refreshClips(); refreshVoices(); refreshV5()
                 status = "声を登録しました。読み上げで試せます"
             } catch { status = error.localizedDescription }
         }
@@ -484,8 +504,10 @@ final class AppModel: ObservableObject {
                         // the one-time loading is not the generation speed
                         if !config.lowMemory {
                             show(leading, .load, 0, "音声を準備中")
-                            for graph in ["text_encoder", "duration", "context_kv", "dit_step", IrodoriEngine.lightDecoderGraph, "dacvae_decode"]
-                            where graph != (config.lightDecoder != nil ? "dacvae_decode" : IrodoriEngine.lightDecoderGraph) {
+                            // v5 makes the latents with irodori-cpu: only the light decoder is opened
+                            let graphs = config.v5Model != nil ? [IrodoriEngine.lightDecoderGraph] :
+                                ["text_encoder", "duration", "context_kv", "dit_step", IrodoriEngine.lightDecoderGraph, "dacvae_decode"]
+                            for graph in graphs where graph != (config.lightDecoder != nil ? "dacvae_decode" : IrodoriEngine.lightDecoderGraph) {
                                 if token.isCancelled { throw EngineError.cancelled }
                                 try runner.open(graph)
                             }
@@ -818,6 +840,7 @@ final class AppModel: ObservableObject {
         releaseLive(keepPosition: false); live = nil
         player.stop()
         library.clear()
+        try? FileManager.default.removeItem(at: IrodoriV5.latentDirectory(root: paths.root))
         readings.clear()
         libraryEntries = []; currentEntryId = nil
         setSleep(nil)
@@ -831,7 +854,7 @@ final class AppModel: ObservableObject {
         for key in ["draft_text", "voice_consent", "prompt_index"] { defaults.removeObject(forKey: key) }
         lastAudio = nil; lastAudioTitle = ""; voiceConsent = false; promptIndex = 0
         text = "こんにちは。これは、私の声をもとにスマートフォンの中だけで作った音声です。"
-        refreshVoices(); refreshClips()
+        refreshVoices(); refreshClips(); refreshV5()
         status = "録音・登録した声・生成した音声（ライブラリ）をすべて削除しました"
     }
 
@@ -1054,6 +1077,57 @@ final class AppModel: ObservableObject {
             MPNowPlayingInfoPropertyPlaybackRate: livePlayer.playing ? playbackSpeed : 0.0,
         ]
     }
+
+    // MARK: - the new engine (v5, the Android app's speed-first standard)
+
+    func refreshV5() {
+        v5ModelReady = IrodoriV5.modelReady(root: paths.root)
+        v5Blocker = setup.v5Blocker
+    }
+
+    var v5Downloading: Bool { v5Task != nil }
+
+    /// Downloads the v5 model once from Hugging Face (no account; resumed when interrupted) and checks its SHA-256.
+    func startV5Download() {
+        guard v5Task == nil, !v5ModelReady, !isDownloading else { return }
+        let root = paths.root
+        v5Task = Task {
+            defer { v5Task = nil; refreshV5() }
+            do {
+                let file = IrodoriV5.modelFile(root: root)
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let size = ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? NSNumber)?.int64Value
+                if size != IrodoriV5.modelSize {
+                    v5Download = "ダウンロード中 0%"
+                    try await BackgroundDownloader.shared.download(from: IrodoriV5.modelURL, to: file) { done, total in
+                        let whole = total > 0 ? total : IrodoriV5.modelSize
+                        Task { @MainActor in self.v5Download = "ダウンロード中 \(Int(Double(done) * 100 / Double(whole)))%" }
+                    }
+                }
+                v5Download = "ファイルを確認しています…"
+                try await Task.detached { try IrodoriV5.verify(root: root) }.value
+                v5Download = ""
+                status = "新しいエンジンの準備ができました"
+            } catch EngineError.cancelled {
+                v5Download = ""
+            } catch {
+                v5Download = ""
+                status = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelV5Download() { BackgroundDownloader.shared.cancel(); v5Task?.cancel() }
+
+    func deleteV5Model() {
+        guard !isBusy, v5Task == nil else { return }
+        host.unload()
+        IrodoriV5.deleteModel(root: paths.root)
+        refreshV5()
+        status = "新しいエンジンのデータを削除しました（声と標準のモデルは残ります）"
+    }
+
+    private var isDownloading: Bool { if case .downloading = modelState { return true }; return false }
 
     // MARK: - the guide
 

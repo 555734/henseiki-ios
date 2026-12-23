@@ -14,6 +14,12 @@ struct EngineConfig: Equatable {
     var int8: [String: URL] = [:]
     /// The light decoder's 8-bit graph, when the on-device check adopted it.
     var light8: URL?
+    /// v5 (the Android app's speed-first standard): irodori-cpu's model and the voice's enrolment latent, when both are ready.
+    var v5Model: URL?
+    var v5Latent: URL?
+
+    /// The part the ONNX Runtime engine depends on (the v5 voice changes without reloading it).
+    var ortPart: EngineConfig { var c = self; c.v5Latent = nil; return c }
 
     func modelURL(_ graph: String) -> URL {
         if graph == IrodoriEngine.lightDecoderGraph { return light8 ?? lightDecoder ?? directory.appendingPathComponent("dacvae_decode.onnx") }
@@ -28,7 +34,30 @@ final class SpeedSetup {
     static let int8Marker = ".int8c-loaded"
     private let defaults: UserDefaults
 
+    /// Where the v5 model and the voices' latents are, and the voice in use (set by the app).
+    var v5Root: URL?
+    var voiceFile: URL?
+
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    /// irodori-cpu is built for 64-bit ARM (every iPhone this app runs on, and Apple silicon simulators).
+    static var v5Bridge: Bool {
+        #if arch(arm64)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// What keeps speed-first from running on v5 now (nil when it runs on v5).
+    var v5Blocker: String? {
+        guard let root = v5Root, let voice = voiceFile else { return "準備中" }
+        return IrodoriV5.blocker(speedFirst: choice.speedFirst, bridge: Self.v5Bridge && Self.bundledLightDecoder != nil,
+                                 modelReady: IrodoriV5.modelReady(root: root), hasLatent: IrodoriV5.hasLatent(root: root, voiceFile: voice))
+    }
+
+    /// irodori-cpu's own memory-saving mode where the device has less memory (about 0.1 GB instead of 1 GB, slower).
+    static var v5LowMemory: Bool { totalMemory < 5_500_000_000 }
 
     static var bundledLightDecoder: URL? { Bundle.main.url(forResource: "light_decoder", withExtension: "onnx") }
     static var bundledLight8: URL? { Bundle.main.url(forResource: "int8c-light_decoder", withExtension: "onnx") }
@@ -78,6 +107,10 @@ final class SpeedSetup {
         var config = EngineConfig(directory: directory, flow: profile.flow, threads: choice.threads, lowMemory: choice.lowMemory)
         guard choice.speedFirst else { return config }
         config.lightDecoder = Self.bundledLightDecoder
+        if v5Blocker == nil, let root = v5Root, let voice = voiceFile, let data = try? Data(contentsOf: voice) {
+            config.v5Model = IrodoriV5.modelFile(root: root)
+            config.v5Latent = IrodoriV5.latentFile(root: root, voiceData: data)
+        }
         if AutoSettings.int8(profile, speedFirst: true) {
             let prepared = Int8Variants.prepare(modelDirectory: directory, bundled: Self.bundledInt8)
             if prepared.files.count == Int8Variants.models.count, loads(prepared.files, directory: directory) { config.int8 = prepared.files }
@@ -131,7 +164,7 @@ final class SpeedSetup {
         if config.lightDecoder != nil { parts.append(SynthesisCache.lightRecipe) }
         if !config.int8.isEmpty { parts.append(Int8Variants.version) }
         if config.light8 != nil { parts.append("light8") }
-        return parts.joined(separator: "/")
+        return parts.joined(separator: "/") + (config.v5Model != nil ? IrodoriV5.signature : "")
     }
 
     func recipe(_ config: EngineConfig) -> String { config.lightDecoder != nil ? SynthesisCache.lightRecipe : SynthesisCache.recipe }

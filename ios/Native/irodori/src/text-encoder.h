@@ -1,0 +1,89 @@
+// Modified by VoiceClone (2026-12-21) from irodori-cpu 37305ce: TextEncoder::encode_batch (marked "VoiceClone:").
+// See ../README.md.
+
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "gguf.h"
+#include "kernels.h"
+#include "linear.h"
+#include "tokenizer.h"
+
+namespace irodori {
+
+enum class Condition { Text, Caption, Style };
+
+/**
+ * Irodori-TTS v5's text, voice caption and style conditions: ModernBERT-ja on the tokens, the text's own or the one the
+ * two captions share, then the condition's residual projector and norm that map its 768 channels to the DiT's.
+ *
+ * The official runtime pads the tokens to the longest it takes and masks the padding out of every attention; a padded position never
+ * reaches a real one, so this runs on the real tokens alone.
+ */
+class TextEncoder {
+public:
+    TextEncoder(const Gguf & model, const Kernels & kernels, bool streaming = false);
+
+    /** The ids of `text` normalized, <s> first; throws when it normalizes to nothing or is longer than max_tokens(). */
+    std::vector<int32_t> tokens(const std::string & text) const;
+
+    /** The ids of `text` as it is, <s> first; throws, naming it as `what`, when there are more than `most`. */
+    std::vector<int32_t> ids(const std::string & text, int64_t most, const std::string & what, const char * option = "text") const;
+
+    /** Called with the backbone's hidden states [T, 768]: the embeddings, then each layer's output, the last normed. */
+    using Hidden = std::function<void(int index, const std::vector<float> & x)>;
+
+    /** The condition [T, dim()] of `ids`. */
+    std::vector<float> encode(const std::vector<int32_t> & ids, Condition condition = Condition::Text, const Hidden & hidden = nullptr) const;
+
+    /**
+     * VoiceClone: the conditions of several texts' ids in one pass: the linear layers take every text's rows at once (the
+     * weights are read once), RoPE and attention stay within each text. Each row's sums are those of encode() of its
+     * text alone wherever the kernels' sums of a row do not depend on the other rows; the caller compares them once.
+     */
+    std::vector<std::vector<float>> encode_batch(const std::vector<std::vector<int32_t>> & ids, Condition condition = Condition::Text) const;
+
+    /** Whether the model holds the encoder of `condition`. */
+    bool has(Condition condition) const { return has_[(int) condition]; }
+
+    int64_t dim() const { return dim_; }
+    int64_t max_tokens() const { return max_tokens_; }
+
+private:
+    static const char * projector(Condition c);
+    /** VoiceClone: encode() of texts whose ids follow each other, `lengths` ids each. */
+    std::vector<float> encode_rows(const std::vector<int32_t> & ids, const std::vector<int64_t> & lengths, Condition condition,
+                                   const Hidden & hidden) const;
+    /** Adds the layers of the backbone of `c` and of the projectors on it. */
+    void add(Linears & linears, Condition c) const;
+    void add_layer(Linears & linears, Condition c, int64_t layer) const;
+    void add_projector(Linears & linears, Condition c) const;
+    const Linears & linears(Condition c) const;
+    void layer_norm(std::vector<float> & x, int64_t rows, const std::vector<float> & w) const;
+    void rms_scaled(std::vector<float> & x, int64_t rows, const std::vector<float> & w) const;
+
+    const Gguf & m_;
+    const Kernels & k_;
+    Tokenizer tokenizer_;
+    bool streaming_ = false;
+    Linears linears_;                           // the text's (empty in streaming mode)
+    // The captions', on first use; a copy shares them with the encoder it was copied from (--parallel).
+    struct Captions {
+        std::mutex packing;
+        std::optional<Linears> linears;
+    };
+    std::shared_ptr<Captions> captions_ = std::make_shared<Captions>();
+    int64_t hidden_, heads_, layers_, dim_, max_tokens_, window_;
+    float eps_, norm_eps_, theta_global_, theta_local_;
+    std::vector<int64_t> global_;
+    bool has_[3] = {};
+};
+
+}  // namespace irodori

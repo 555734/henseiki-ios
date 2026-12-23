@@ -1,0 +1,389 @@
+// Modified by VoiceClone (2026-12-21) from irodori-cpu 37305ce: Sampler::sample_batch (marked "VoiceClone:"). See ../README.md.
+#include "sampler.h"
+
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <string>
+
+#include "error.h"
+
+namespace irodori {
+
+namespace {
+
+float sampler_time(const SamplerConfig & cfg, int steps, float sway, int i) {
+    if (cfg.flow == Flow::Pdd) {
+        if (steps != cfg.default_steps) throw std::logic_error("PDD takes one step per output head");
+        if (i == 0) return 1.0f;
+        if (i == steps) return 0.0f;
+        // sample_pdd() rounds the grid to float32 after the cosine in double precision.
+        constexpr double kPi = 3.141592653589793;
+        const int k = i * (cfg.pdd_intervals / steps);
+        return (float) std::cos(k * kPi / (2.0 * cfg.pdd_intervals));
+    }
+    // torch.linspace() on the CPU in float32: the first half from the start, the second from the end. Its vectorized
+    // path can round the last bit of a few points differently; dit_t in the dumps shows the times the official run used.
+    const bool meanflow = cfg.flow == Flow::MeanFlow;
+    const float start = meanflow ? 1.0f : 0.0f, end = 1.0f - start;
+    const float step = (end - start) / (float) steps;
+    float u = i < ((int64_t) steps + 1) / 2 ? start + step * (float) i : end - step * (float) (steps - i);
+    if (meanflow) return u;
+    // Sway Sampling (F5-TTS) bends the linear schedule. RF starts just short of pure noise.
+    const float half_pi = (float) 1.5707963267948966;
+    const float bend = std::cos(half_pi * u) + u - 1.0f;
+    u = std::min(1.0f, std::max(0.0f, u + sway * bend));
+    return (1.0f - u) * 0.999f;
+}
+
+std::string number(double v) {
+    char s[32];
+    std::snprintf(s, sizeof s, "%g", v);
+    return s;
+}
+
+/** The shortest decimal that reads back as `v` in float32, as a double: 0.7 for the 0.699999988 a file holds. */
+double shortest_decimal(float v) {
+    char text[32];
+    for (int digits = 1;; digits++) {
+        std::snprintf(text, sizeof text, "%.*g", digits, (double) v);
+        if ((float) std::strtod(text, nullptr) == v) return std::strtod(text, nullptr);
+    }
+}
+
+}  // namespace
+
+SamplerConfig read_sampler_config(const Gguf & m) {
+    SamplerConfig cfg;
+    cfg.flow = flow_of(m);
+    const uint64_t steps = m.u64("irodori-tts.sampler.default_steps");
+    if (!steps || steps > INT_MAX) throw std::runtime_error("irodori-tts.sampler.default_steps is out of range");
+    cfg.default_steps = (int) steps;
+    if (cfg.flow == Flow::Pdd) {
+        const uint64_t intervals = m.u64("irodori-tts.sampler.pdd_intervals");
+        if (!intervals || intervals > INT_MAX || intervals % steps != 0) {
+            throw std::runtime_error("irodori-tts.sampler.pdd_intervals must split evenly among the PDD steps");
+        }
+        cfg.pdd_intervals = (int) intervals;
+    }
+    if (cfg.flow != Flow::Rf) return cfg;
+    const std::string p = "irodori-tts.sampler.";
+    auto f32 = [&](const std::string & key) { return (float) m.f64(key); };
+    cfg.guidance.text = f32(p + "cfg_text");
+    cfg.guidance.speaker = f32(p + "cfg_speaker");
+    cfg.guidance.min_t = shortest_decimal(f32(p + "cfg_min_t"));
+    cfg.guidance.max_t = shortest_decimal(f32(p + "cfg_max_t"));
+    if (m.boolean("irodori-tts.caption_condition")) {
+        cfg.guidance.caption = f32(p + "cfg_caption");
+        cfg.guidance.caption_min_t = shortest_decimal(f32(p + "cfg_min_t_caption"));
+    }
+    if (m.boolean("irodori-tts.style_condition")) {
+        cfg.guidance.style = f32(p + "cfg_style");
+        cfg.guidance.style_min_t = shortest_decimal(f32(p + "cfg_min_t_style"));
+    }
+    if (m.boolean("irodori-tts.text.tags")) {
+        cfg.guidance.tag = f32(p + "cfg_tag");
+        cfg.guidance.tag_min_t = shortest_decimal(f32(p + "cfg_min_t_tag"));
+    }
+    cfg.guidance.speaker_kv_min_t = f32(p + "speaker_kv_min_t");
+    cfg.guidance.speaker_kv_layers = (int) m.u64("irodori-tts.dit.num_layers");
+    return cfg;
+}
+
+std::vector<float> Sampler::schedule(int steps, float sway) const {
+    std::vector<float> t((size_t) steps + 1);
+    for (size_t i = 0; i < t.size(); i++) t[i] = sampler_time(config_, steps, sway, (int) i);
+    return t;
+}
+
+Sampler::Sampler(Dit & dit, const Gguf & m) : dit_(dit), config_(read_sampler_config(m)) {}
+
+Guidance Sampler::check(const Guidance & g, int steps, Present present) const { return check(config_, g, steps, present); }
+
+Guidance Sampler::check(const SamplerConfig & cfg, const Guidance & g, int steps, Present present) {
+    const Guidance & defaults = cfg.guidance;
+    struct Idle {
+        bool present, set;
+        const char * option, * what;
+    };
+    for (const Idle & i : {Idle{present.caption, g.caption != defaults.caption && g.caption != 0, "cfg_scale_voice_caption", "a voice caption"},
+                           Idle{present.caption, g.caption_min_t != defaults.caption_min_t, "cfg_min_t_voice_caption", "a voice caption"},
+                           Idle{present.style, g.style != defaults.style && g.style != 0, "cfg_scale_instructions", "instructions"},
+                           Idle{present.style, g.style_min_t != defaults.style_min_t, "cfg_min_t_instructions", "instructions"}}) {
+        if (!i.present && i.set) {
+            throw RequestError("invalid_argument",
+                               std::string("a request without ") + i.what + " has nothing for " + i.option + " to guide by, so it has no effect; leave it out",
+                               i.option);
+        }
+    }
+    if (!present.reference) {
+        // Without a reference the runtime turns the speaker's guidance off and ignores what would steer it.
+        const char * idle = g.speaker != defaults.speaker && g.speaker != 0 ? "cfg_scale_speaker"
+                            : g.speaker_noise                               ? "speaker_uncond_mode"
+                            : g.speaker_kv_scale != 1                       ? "speaker_kv_scale"
+                                                                            : nullptr;
+        if (idle) {
+            throw RequestError("invalid_argument",
+                               std::string("a request without a reference has no speaker condition, so ") + idle + " has no effect; leave it out", idle);
+        }
+    }
+    if (g.speaker_kv_scale == 1) {
+        const char * idle = g.speaker_kv_min_t != defaults.speaker_kv_min_t    ? "speaker_kv_min_t"
+                            : g.speaker_kv_layers != defaults.speaker_kv_layers ? "speaker_kv_max_layers"
+                                                                                : nullptr;
+        if (idle) {
+            throw RequestError("invalid_argument", std::string("with speaker_kv_scale at 1 nothing is scaled, so ") + idle + " has no effect; leave it out",
+                               idle);
+        }
+    }
+    if (g.rescale_k.has_value() != g.rescale_sigma.has_value()) {
+        const char * missing = g.rescale_k ? "rescale_sigma" : "rescale_k";
+        throw RequestError("invalid_argument", std::string("the rescaling takes rescale_k and rescale_sigma together; give ") + missing + " as well",
+                           missing);
+    }
+    if (g.min_t > g.max_t) {
+        throw RequestError("invalid_argument",
+                           "cfg_min_t is " + number(g.min_t) + " and cfg_max_t " + number(g.max_t) +
+                               ", so the guidance runs at no step; give a cfg_min_t no greater than cfg_max_t",
+                           "cfg_min_t");
+    }
+    struct Range {
+        bool guided;
+        double min_t;
+        const char * option;
+    };
+    // The range of a condition the request lacks, or does not guide, runs at no step whatever it is.
+    for (const Range & range : {Range{present.caption && g.caption > 0, g.caption_min_t, "cfg_min_t_voice_caption"},
+                                Range{present.style && g.style > 0, g.style_min_t, "cfg_min_t_instructions"},
+                                Range{present.tags && g.tag > 0, g.tag_min_t, "cfg_min_t_tag"}}) {
+        if (range.guided && range.min_t > g.max_t) {
+            throw RequestError("invalid_argument",
+                               std::string(range.option) + " is " + number(range.min_t) + " and cfg_max_t " + number(g.max_t) +
+                                   ", so that guidance runs at no step; give one no greater than cfg_max_t",
+                               range.option);
+        }
+    }
+    Guidance run = g;
+    if (!present.reference) run.speaker = 0;
+    if (!present.caption) run.caption = 0;
+    if (!present.style) run.style = 0;
+    const bool speaker = run.speaker > 0;
+    if (run.text <= 0 && !speaker && run.caption <= 0 && run.style <= 0 && !(present.tags && run.tag > 0)) {
+        // Without a scale above 0 for a condition the request has, the runtime runs no guidance and ignores how it
+        // would have run.
+        const char * idle = g.mode != defaults.mode     ? "cfg_guidance_mode"
+                            : g.min_t != defaults.min_t ? "cfg_min_t"
+                            : g.max_t != defaults.max_t ? "cfg_max_t"
+                            : g.speaker_noise           ? "speaker_uncond_mode"
+                                                        : nullptr;
+        if (idle) {
+            throw RequestError("invalid_argument",
+                               std::string("with no scale above 0 for a condition of the request no guidance runs, so ") + idle + " has no effect; leave it out",
+                               idle);
+        }
+    }
+    if (g.speaker_noise && !speaker) {
+        throw RequestError("invalid_argument",
+                           "speaker_uncond_mode noise fills the branch without the speaker, which the guidance runs only with cfg_scale_speaker above "
+                           "0; leave it out or give a cfg_scale_speaker",
+                           "speaker_uncond_mode");
+    }
+    // A client can ask for INT_MAX steps. Check and run them without allocating a schedule of that length.
+    float t = sampler_time(cfg, steps, g.sway, 0);
+    for (int i = 0; i < steps; i++) {
+        const float next = sampler_time(cfg, steps, g.sway, i + 1);
+        if (!(t > next)) {
+            throw RequestError("out_of_range",
+                               "a sway_coeff of " + number(g.sway) + " leaves steps " + std::to_string(i) + " and " + std::to_string(i + 1) + " of " +
+                                   std::to_string(steps) + " at the same time; give a coefficient nearer to 0",
+                               "sway_coeff");
+        }
+        t = next;
+    }
+    return run;
+}
+
+bool Sampler::tags_guided(const Guidance & g) {
+    const float text = std::max(0.0f, g.text);
+    return g.tag != text || (text > 0 && g.tag_min_t > g.min_t);
+}
+
+float Sampler::tag_coefficient(const Guidance & g, float t) {
+    const double at = t, start = std::max(g.tag_min_t, g.min_t);
+    return (start <= at && at <= g.max_t ? g.tag : 0.0f) - (g.text > 0 && g.min_t <= at && at <= g.max_t ? g.text : 0.0f);
+}
+
+std::vector<Branch> Sampler::branches(int step, float t, const Guidance & g, bool tags, std::vector<float> * scales) const {
+    std::vector<Branch> out(1);
+    if (scales) scales->clear();
+    if (!dit_.guided()) return out;
+    enum class Condition { Text, Speaker, Caption, Style, Tag };
+    struct Guide {
+        Condition condition;
+        float scale;
+        double min_t;
+    };
+    // The runtime's order: the text's guidance added first, then the speaker's, the caption's, the style's and the tags'.
+    std::vector<Guide> enabled;
+    if (g.text > 0) enabled.push_back({Condition::Text, g.text, g.min_t});
+    if (g.speaker > 0) enabled.push_back({Condition::Speaker, g.speaker, g.min_t});
+    if (g.caption > 0) enabled.push_back({Condition::Caption, g.caption, g.caption_min_t});
+    if (g.style > 0) enabled.push_back({Condition::Style, g.style, g.style_min_t});
+    // The tags' branch takes the text without them; its coefficient may be negative, where the text's guidance runs and
+    // the tags' does not.
+    const bool tagged = tags && tags_guided(g);
+    const auto active = [&](const Guide & e) { return e.min_t <= (double) t && (double) t <= g.max_t; };
+    const float tag_scale = tagged ? tag_coefficient(g, t) : 0.0f;
+    auto add = [&](Condition c, float scale) {
+        Branch b;
+        if (c == Condition::Text) b.text = false;
+        if (c == Condition::Speaker) b.speaker = g.speaker_noise ? Branch::Speaker::Noise : Branch::Speaker::Left;
+        if (c == Condition::Caption) b.caption = false;
+        if (c == Condition::Style) b.style = false;
+        if (c == Condition::Tag) b.tags = false;
+        out.push_back(b);
+        if (scales) scales->push_back(scale);
+    };
+    if (g.mode == GuidanceMode::Independent) {
+        for (const Guide & e : enabled) {
+            if (active(e)) add(e.condition, e.scale);
+        }
+        if (tag_scale != 0) add(Condition::Tag, tag_scale);
+        return out;
+    }
+    // Alternating: the turns go round the conditions guided at this step, the tags' riding on the text's; the runtime
+    // counts the steps without guidance too.
+    std::vector<Condition> turns;
+    for (Condition c : {Condition::Text, Condition::Speaker, Condition::Caption, Condition::Style}) {
+        const auto e = std::find_if(enabled.begin(), enabled.end(), [&](const Guide & x) { return x.condition == c; });
+        if ((e != enabled.end() && active(*e)) || (c == Condition::Text && tag_scale != 0)) turns.push_back(c);
+    }
+    if (turns.empty()) return out;
+    const Condition turn = turns[(size_t) step % turns.size()];
+    const auto e = std::find_if(enabled.begin(), enabled.end(), [&](const Guide & x) { return x.condition == turn; });
+    if (e != enabled.end() && active(*e)) add(turn, e->scale);
+    if (turn == Condition::Text && tag_scale != 0) add(Condition::Tag, tag_scale);
+    return out;
+}
+
+static SpeakerScale scale_at(const Guidance & g, float first, float t) {
+    // The runtime scales the keys and values once and restores them after the step from which the time falls below
+    // speaker_kv_min_t: a step is scaled when it starts at or above it, and every step when the first starts below it.
+    if (g.speaker_kv_scale == 1 || !(t >= g.speaker_kv_min_t || first < g.speaker_kv_min_t)) return {};
+    return {g.speaker_kv_scale, g.speaker_kv_layers};
+}
+
+SpeakerScale Sampler::speaker_scale(const Guidance & g, const std::vector<float> & times, int step) const {
+    return scale_at(g, times[0], times[(size_t) step]);
+}
+
+std::vector<float> Sampler::velocity(const Dit::Prepared & p, const std::vector<float> & x, int64_t frames, const std::vector<float> & times,
+                                     int step, const Guidance & g, bool tags, std::vector<float> * out) {
+    return velocity_at(p, x, frames, times[0], times[(size_t) step], times[(size_t) step + 1], step, g, tags, out);
+}
+
+std::vector<float> Sampler::velocity_at(const Dit::Prepared & p, const std::vector<float> & x, int64_t frames, float first, float t, float t_next,
+                                        int step, const Guidance & g, bool tags, std::vector<float> * out) {
+    std::vector<float> scales;
+    const std::vector<Branch> b = branches(step, t, g, tags, &scales);
+    std::vector<float> v = dit_.velocity(x, frames, {t, t - t_next, step}, p, b, scale_at(g, first, t));
+    if (out) *out = v;
+    const size_t n = x.size();
+    if (b.size() > 1) {
+        std::vector<float> guided(v.begin(), v.begin() + (std::ptrdiff_t) n);
+        for (size_t k = 1; k < b.size(); k++) {
+            const float scale = scales[k - 1];
+            for (size_t i = 0; i < n; i++) guided[i] = guided[i] + scale * (v[i] - v[k * n + i]);
+        }
+        v = std::move(guided);
+    }
+    if (g.rescale_k && (double) t < 1.0) {
+        // The runtime's temporal_score_rescale(): the ratio in double precision, as Python computes it, and the velocity
+        // in float32 with the ratio and 1 - t rounded to it.
+        const double one_minus_t = 1.0 - (double) t, snr = one_minus_t * one_minus_t / ((double) t * (double) t);
+        const double sigma_sq = *g.rescale_sigma * *g.rescale_sigma;
+        const float ratio = (float) ((snr * sigma_sq + 1.0) / (snr * sigma_sq / *g.rescale_k + 1.0)), omt = (float) one_minus_t;
+        for (size_t i = 0; i < n; i++) v[i] = (ratio * (omt * v[i] + x[i]) - x[i]) / omt;
+    }
+    return v;
+}
+
+std::vector<float> Sampler::sample(const Dit::Prepared & p, std::vector<float> x, int64_t frames, int steps, const Guidance & g, bool tags,
+                                   const std::function<bool()> & cancelled) {
+    const float first = sampler_time(config_, steps, g.sway, 0);
+    float t = first;
+    if (g.truncation) {
+        for (float & v : x) v = v * *g.truncation;
+    }
+    for (int i = 0; i < steps; i++) {
+        if (cancelled && cancelled()) return {};
+        const float next = sampler_time(config_, steps, g.sway, i + 1);
+        const std::vector<float> v = velocity_at(p, x, frames, first, t, next, i, g, tags, nullptr);
+        const float dt = next - t;
+        for (size_t j = 0; j < x.size(); j++) x[j] = x[j] + v[j] * dt;
+        t = next;
+    }
+    return x;
+}
+
+// VoiceClone (build 124): sample() of several sentences, with what velocity_at() does for one branch without guidance.
+std::vector<std::vector<float>> Sampler::sample_batch(const std::vector<const Dit::Prepared *> & ps, std::vector<std::vector<float>> x,
+                                                      const std::vector<int64_t> & frames, int steps, const Guidance & g,
+                                                      const std::function<bool()> & cancelled) {
+    if (dit_.guided() || g.rescale_k || g.speaker_kv_scale != 1) throw std::logic_error("sample_batch takes no guidance, rescaling or speaker scale");
+    const float first = sampler_time(config_, steps, g.sway, 0);
+    float t = first;
+    if (g.truncation) {
+        for (auto & latent : x) {
+            for (float & v : latent) v = v * *g.truncation;
+        }
+    }
+    std::vector<const std::vector<float> *> in(x.size());
+    for (size_t j = 0; j < x.size(); j++) in[j] = &x[j];
+    for (int i = 0; i < steps; i++) {
+        if (cancelled && cancelled()) return {};
+        const float next = sampler_time(config_, steps, g.sway, i + 1);
+        if (branches(i, t, g, false).size() != 1) throw std::logic_error("sample_batch runs one branch");
+        const std::vector<std::vector<float>> v = dit_.velocity_batch(in, frames, {t, t - next, i}, ps);
+        const float dt = next - t;
+        for (size_t s = 0; s < x.size(); s++) {
+            std::vector<float> & xs = x[s];
+            const std::vector<float> & vs = v[s];
+            for (size_t j = 0; j < xs.size(); j++) xs[j] = xs[j] + vs[j] * dt;
+        }
+        t = next;
+    }
+    return x;
+}
+
+std::vector<float> gaussian_noise(uint64_t seed, size_t n) {
+    std::mt19937_64 rng(seed);
+    std::vector<float> out(n);
+    constexpr double kTwoPi = 6.283185307179586;
+    for (size_t i = 0; i < n; i += 2) {
+        // Uniform on (0, 1]: 53 random bits, offset so that the logarithm never sees zero.
+        const double u1 = ((rng() >> 11) + 1.0) * 0x1.0p-53, u2 = (rng() >> 11) * 0x1.0p-53;
+        const double r = std::sqrt(-2.0 * std::log(u1));
+        out[i] = (float) (r * std::cos(kTwoPi * u2));
+        if (i + 1 < n) out[i + 1] = (float) (r * std::sin(kTwoPi * u2));
+    }
+    return out;
+}
+
+std::vector<float> speaker_noise(const std::vector<float> & draw, const std::vector<float> & speaker) {
+    // torch's std() of a float32 tensor accumulates in double precision.
+    double sum = 0;
+    for (float v : speaker) sum += v;
+    const double mean = sum / (double) speaker.size();
+    double squares = 0;
+    for (float v : speaker) squares += ((double) v - mean) * ((double) v - mean);
+    const float deviation = std::max((float) std::sqrt(squares / (double) (speaker.size() - 1)), 1e-6f);
+    std::vector<float> out(draw.size());
+    for (size_t i = 0; i < draw.size(); i++) out[i] = draw[i] * deviation;
+    return out;
+}
+
+}  // namespace irodori
