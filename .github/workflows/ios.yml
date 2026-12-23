@@ -27,7 +27,7 @@ jobs:
 
   app:
     # Needs Xcode: builds the app unsigned and packages an .ipa that can be signed later (AltStore, Sideloadly, Xcode).
-    runs-on: macos-latest
+    runs-on: macos-15
     needs: core
     steps:
       - uses: actions/checkout@v4
