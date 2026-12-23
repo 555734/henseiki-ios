@@ -141,5 +141,4 @@ struct SettingsView: View {
 
     v5エンジンが使うモデル「Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf」（https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF）はアプリには含まれず、準備ボタンを押したときに Hugging Face から端末に直接ダウンロードされます。このモデルと、その元の dena-ai/Irodori-TTS-v5-Small-PDD-2step、dena-ai/Semantic-DACVAE-Japanese-32dim-Distilled-Decoder、Aratako/Irodori-TTS-v5-Small、Aratako/Semantic-DACVAE-Japanese-32dim は MIT License です。各モデルカードの利用上の制限（本人の同意なく声をまねること、人をだます目的の音声づくりの禁止など）が適用されます。
     """
-    }
 }
