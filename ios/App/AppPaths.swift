@@ -26,6 +26,8 @@ struct AppPaths {
     var jobs: URL { root.appendingPathComponent("jobs", isDirectory: true) }
     /// Readings with one sentence made again.
     var edited: URL { root.appendingPathComponent("edited", isDirectory: true) }
+    /// Every finished reading, kept until the user deletes it (lossless FLAC with its text and sentences).
+    var library: URL { root.appendingPathComponent("library", isDirectory: true) }
     var clips: URL { root.appendingPathComponent("clips", isDirectory: true) }
     var voiceFile: URL { root.appendingPathComponent("voice.bin") }
     var voices: URL { root.appendingPathComponent("voices", isDirectory: true) }

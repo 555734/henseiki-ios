@@ -10,6 +10,9 @@ final class LivePlayer {
     private let changed: () -> Void
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
+    /// The playback speed without changing the pitch (the Android app's build 122: faster than 1x also while generating;
+    /// when it catches up with the generation it waits there, as it does when the generation falls behind).
+    private let pitch = AVAudioUnitTimePitch()
     private let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(AudioDsp.sampleRate), channels: 1, interleaved: false)!
     private let lock = NSLock()
     private var _paused = true
@@ -34,7 +37,9 @@ final class LivePlayer {
         try session.setCategory(.playback, mode: .spokenAudio, options: [])
         try session.setActive(true)
         engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.attach(pitch)
+        engine.connect(node, to: pitch, format: format)
+        engine.connect(pitch, to: engine.mainMixerNode, format: format)
         try engine.start()
         let worker = Thread { [weak self] in self?.run() }
         worker.name = "voiceclone-live-playback"
@@ -52,6 +57,11 @@ final class LivePlayer {
     /// Samples heard so far (never beyond what was queued).
     var position: Int { locked { seekTarget >= 0 ? seekTarget : base + played } }
     var positionSeconds: Double { Double(position) / Double(AudioDsp.sampleRate) }
+
+    var rate: Float {
+        get { pitch.rate }
+        set { pitch.rate = newValue }
+    }
 
     func play() { locked { if !_ended { _paused = false } }; changed() }
     func pause() { locked { _paused = true }; changed() }

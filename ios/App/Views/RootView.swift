@@ -15,6 +15,9 @@ struct RootView: View {
         .sheet(isPresented: $showSettings) { NavigationStack { SettingsView() }.tint(Palette.primary) }
         .fullScreenCover(isPresented: $showPlayer) { PlayerView().tint(Palette.primary) }
         .fullScreenCover(isPresented: Binding(get: { !model.termsAccepted }, set: { _ in })) { TermsGateView() }
+        .fullScreenCover(isPresented: Binding(get: { model.termsAccepted && model.showGuide }, set: { if !$0 { model.showGuide = false } })) {
+            GuideView().environmentObject(model)
+        }
     }
 }
 

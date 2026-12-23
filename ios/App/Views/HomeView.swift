@@ -8,6 +8,11 @@ struct HomeView: View {
     @Binding var showSettings: Bool
     @State private var confirmDownload = false
     @State private var importingText = false
+    @State private var showLibrary = false
+
+    /// The text field keeps one height (8 lines, the Android app's build 137); longer text scrolls inside it.
+    static let textLines = 8
+    static var textHeight: CGFloat { ceil(UIFont.systemFont(ofSize: 18).lineHeight * 1.25 * CGFloat(textLines)) + 16 }
 
     var body: some View {
         ScrollView {
@@ -21,12 +26,23 @@ struct HomeView: View {
         }
         .background(Color.white.ignoresSafeArea())
         .onAppear { model.refreshModelState(); model.refreshVoices() }
+        .sheet(isPresented: $showLibrary) {
+            NavigationStack { LibraryView(openPlayer: { showPlayer = true }) }.tint(Palette.primary)
+        }
+        .navigationDestination(isPresented: $model.openVoiceScreen) { VoiceView() }
     }
 
     private var header: some View {
         HStack {
             Wordmark()
             Spacer()
+            if model.modelReady {
+                Button { showLibrary = true } label: {
+                    Image(systemName: "books.vertical").font(.system(size: 19, weight: .medium)).foregroundColor(Palette.ink)
+                        .frame(width: 48, height: 48).background(Circle().fill(Palette.card))
+                }
+                .accessibilityLabel("ライブラリ")
+            }
             Button { showSettings = true } label: {
                 Image(systemName: "gearshape").font(.system(size: 20, weight: .medium)).foregroundColor(Palette.ink)
                     .frame(width: 48, height: 48).background(Circle().fill(Palette.card))
@@ -115,7 +131,7 @@ struct HomeView: View {
                     TextEditor(text: $model.text)
                         .font(.system(size: 18)).foregroundColor(Palette.ink)
                         .scrollContentBackground(.hidden)
-                        .frame(minHeight: 160)
+                        .frame(height: Self.textHeight)
                         .padding(12)
                         .background(RoundedRectangle(cornerRadius: 20).fill(Color.white))
                         .overlay(RoundedRectangle(cornerRadius: 20).stroke(Palette.border, lineWidth: 1))

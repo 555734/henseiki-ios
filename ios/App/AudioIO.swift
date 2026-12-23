@@ -59,6 +59,19 @@ final class PlaybackController: NSObject, ObservableObject, AVAudioPlayerDelegat
     private var ticks = 0
     private var title = "VoiceClone"
     private var commandsReady = false
+    /// The playback speed (the pitch stays the same); kept by the app across launches.
+    var rate: Float = 1 { didSet { player?.rate = rate; publishNowPlaying() } }
+    /// The previous / next sentence buttons of the lock screen, Control Center and headphones (set by the app).
+    var previousSentence: (() -> Void)?
+    var nextSentence: (() -> Void)?
+    /// Play and pause from the lock screen while a reading is listened to as it is generated (set by the app).
+    var liveToggle: (() -> Void)?
+
+    /// While nothing is loaded here, the lock screen's play and pause go to the reading being generated.
+    private func remoteLive() -> Bool {
+        guard player == nil, let liveToggle else { return false }
+        liveToggle(); return true
+    }
 
     func load(_ url: URL, title: String) throws {
         stop()
@@ -66,6 +79,8 @@ final class PlaybackController: NSObject, ObservableObject, AVAudioPlayerDelegat
         let loaded = try AVAudioPlayer(contentsOf: url)
         self.url = url
         loaded.delegate = self
+        loaded.enableRate = true
+        loaded.rate = rate
         loaded.prepareToPlay()
         player = loaded
         duration = loaded.duration
@@ -83,6 +98,7 @@ final class PlaybackController: NSObject, ObservableObject, AVAudioPlayerDelegat
             try AVAudioSession.sharedInstance().setActive(true)
         } catch { return }
         if player.currentTime >= player.duration - 0.05 { player.currentTime = 0 }
+        player.rate = rate
         player.play()
         isPlaying = true
         timer?.invalidate()
@@ -139,7 +155,7 @@ final class PlaybackController: NSObject, ObservableObject, AVAudioPlayerDelegat
             MPMediaItemPropertyArtist: "VoiceClone",
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(rate) : 0.0,
         ]
     }
 
@@ -147,9 +163,26 @@ final class PlaybackController: NSObject, ObservableObject, AVAudioPlayerDelegat
         if commandsReady { return }
         commandsReady = true
         let center = MPRemoteCommandCenter.shared()
-        center.playCommand.addTarget { [weak self] _ in self?.play(); return .success }
-        center.pauseCommand.addTarget { [weak self] _ in self?.pause(); return .success }
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in self?.toggle(); return .success }
+        center.playCommand.addTarget { [weak self] _ in
+            if self?.remoteLive() == true { return .success }
+            self?.play(); return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            if self?.remoteLive() == true { return .success }
+            self?.pause(); return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            if self?.remoteLive() == true { return .success }
+            self?.toggle(); return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            guard let action = self?.previousSentence else { return .noActionableNowPlayingItem }
+            action(); return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            guard let action = self?.nextSentence else { return .noActionableNowPlayingItem }
+            action(); return .success
+        }
         center.skipForwardCommand.preferredIntervals = [10]
         center.skipBackwardCommand.preferredIntervals = [10]
         center.skipForwardCommand.addTarget { [weak self] _ in self?.skip(10); return .success }

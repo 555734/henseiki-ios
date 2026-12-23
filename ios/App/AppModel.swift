@@ -1,3 +1,4 @@
+import MediaPlayer
 import SwiftUI
 import UIKit
 import VoiceCloneCore
@@ -35,6 +36,8 @@ final class AppModel: ObservableObject {
     private let defaults = UserDefaults.standard
     private let host = EngineHost()
     private let library: VoiceLibrary
+    /// Every finished reading (the Android app's build 122 library).
+    let readings: ReadingLibrary
     private let clipStore: ClipStore
     private var speakToken: CancelToken?
     private var downloadTask: Task<Void, Never>?
@@ -76,6 +79,23 @@ final class AppModel: ObservableObject {
     @Published private(set) var timeline: SentenceTimeline?
     /// Speed-first (the default) or quality-first.
     @Published var speedFirst: Bool { didSet { setup.speedRequested = speedFirst; schedulePrefetch() } }
+    /// The library's readings, newest first, and the one the normal player holds.
+    @Published private(set) var libraryEntries: [ReadingLibrary.Entry] = []
+    @Published private(set) var currentEntryId: String?
+    /// The playback speed (0.75 to 2x, the pitch stays the same), kept across launches.
+    @Published var playbackSpeed: Double { didSet { defaults.set(playbackSpeed, forKey: "playback_speed"); applySpeed() } }
+    /// Where each sentence of the reading being generated starts (samples), as they are made.
+    @Published private(set) var liveStarts: [Int] = []
+    /// The sleep timer, shown in the player ("あと12分", "この文の終わりで"); nil when off.
+    @Published private(set) var sleepLabel: String?
+    private var sleepDeadline: Date?
+    private var sleepAtSentenceEnd = false
+    private var sleepTicker: Timer?
+    /// The guide (four pages): once on a new installation right after the terms, and from Settings.
+    @Published var showGuide = false
+    @Published var guidePage: Int { didSet { defaults.set(guidePage, forKey: "onboarding_page") } }
+    /// The guide's last button asks the home screen to open the voice screen.
+    @Published var openVoiceScreen = false
 
     init() {
         termsAccepted = UserDefaults.standard.integer(forKey: "terms_version") >= LegalTexts.version
@@ -84,7 +104,15 @@ final class AppModel: ObservableObject {
         freeTalk = UserDefaults.standard.object(forKey: "record_free") as? Bool ?? true
         promptIndex = UserDefaults.standard.integer(forKey: "prompt_index")
         speedFirst = UserDefaults.standard.object(forKey: "speed_mode") as? Bool ?? true
+        let speed = UserDefaults.standard.double(forKey: "playback_speed")
+        playbackSpeed = PlayerControls.speeds.contains(speed) ? speed : 1
+        guidePage = UserDefaults.standard.integer(forKey: "onboarding_page")
+        // a new installation (no agreement saved yet) gets the guide once, right after the terms
+        if UserDefaults.standard.object(forKey: "terms_version") == nil && !UserDefaults.standard.bool(forKey: Self.guideDone) {
+            UserDefaults.standard.set(true, forKey: Self.guidePending)
+        }
         library = VoiceLibrary(directory: paths.voices, activeFile: paths.voiceFile)
+        readings = ReadingLibrary(directory: paths.library)
         clipStore = ClipStore(directory: paths.clips)
         #if DEBUG
         demoScene = ProcessInfo.processInfo.environment["DEMO_SCENE"]
@@ -93,12 +121,18 @@ final class AppModel: ObservableObject {
         refreshVoices()
         refreshClips()
         restoreLastAudio()
+        refreshLibrary()
+        importCacheOnce()
         prefetchText.set(text)
         let positions = self.positions
         player.stopped = { url, position, duration, ended in
             if ended { positions.clear(AppModel.positionKey(url)) }
             else { positions.save(AppModel.positionKey(url), ms: Int(position * 1000), durationMs: Int(duration * 1000)) }
         }
+        player.rate = Float(playbackSpeed)
+        player.previousSentence = { [weak self] in Task { @MainActor in self?.stepSentence(-1) } }
+        player.nextSentence = { [weak self] in Task { @MainActor in self?.stepSentence(1) } }
+        player.liveToggle = { [weak self] in Task { @MainActor in self?.toggleLive() } }
         #if DEBUG
         if let demoScene { applyDemo(demoScene) }
         #endif
@@ -163,6 +197,7 @@ final class AppModel: ObservableObject {
         lastAudio = url
         lastAudioTitle = defaults.string(forKey: "last_audio_title") ?? ""
         timeline = SentenceTimeline.read(url)
+        currentEntryId = readings.byAudio(url)?.id
         try? player.load(url, title: lastAudioTitle)
         if let ms = positions.get(Self.positionKey(url)) { player.seek(to: Double(ms) / 1000) }
     }
@@ -185,12 +220,15 @@ final class AppModel: ObservableObject {
     var settingsLine: String { setup.describe(profile: profile) }
     var canRegister: Bool { modelReady && !isBusy && !isRecording && clipSeconds >= 3 }
     var activeVoiceName: String { voices.first { $0.id == activeVoiceId }?.name ?? "" }
-    var suggestedFileName: String { SavedAudioName.make(text: lastAudioTitle) }
+    var suggestedFileName: String { ReadingName.file(lastAudioTitle) }
     var nextPrompt: String? { promptIndex < RecordingPrompts.lines.count ? RecordingPrompts.lines[promptIndex] : nil }
 
     // MARK: - terms
 
-    func acceptTerms() { defaults.set(LegalTexts.version, forKey: "terms_version"); termsAccepted = true }
+    func acceptTerms() {
+        defaults.set(LegalTexts.version, forKey: "terms_version"); termsAccepted = true
+        if defaults.bool(forKey: Self.guidePending) && !defaults.bool(forKey: Self.guideDone) { showGuide = true }
+    }
     func giveVoiceConsent() { defaults.set(true, forKey: "voice_consent"); voiceConsent = true }
 
     // MARK: - model
@@ -368,7 +406,8 @@ final class AppModel: ObservableObject {
         let directory = paths.modelDirectory(profile)
         let steps = setup.steps(profile)
         let id = UUID().uuidString
-        let title = String(spoken.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(40))
+        let title = ReadingName.title(spoken)
+        liveStarts = []
         let voiceURL = paths.voiceFile
         let defaults = self.defaults
         Task {
@@ -392,8 +431,10 @@ final class AppModel: ObservableObject {
                 let cache = SynthesisCache(directory: paths.synthesisCache)
                 if let reused = cache.find(key) {
                     let reading = LiveReading.complete(id: id, file: reused, title: title, changed: { Task { @MainActor in self.liveChanged() } })
+                    liveStarts = SentenceTimeline.read(reused)?.sentences.map(\.start) ?? []
                     beginLive(reading)
                     finishReading(file: reused, text: spoken, title: title)
+                    addToLibrary(file: reused, text: spoken, key: key)
                     publish(nil, message: "")
                     status = "生成済みの音声を再利用しました（再生成なし）。最初から再生します"
                     isBusy = false
@@ -430,6 +471,8 @@ final class AppModel: ObservableObject {
                 while leading < sentences.count, let stored = store.find(keys[leading]) {
                     show(leading, .wave, 1, "音声を準備中")
                     starts[leading] = writer.samples
+                    let begun = writer.samples
+                    Task { @MainActor in self.liveStarts.append(begun) }
                     var offset = 0
                     while offset < stored.count { let n = min(Self.storedPiece, stored.count - offset); try emit(Array(stored[offset..<(offset + n)])); offset += n }
                     ends[leading] = writer.samples
@@ -451,6 +494,8 @@ final class AppModel: ObservableObject {
                         for index in leading..<sentences.count {
                             if token.isCancelled { throw EngineError.cancelled }
                             starts[index] = writer.samples
+                            let begun = writer.samples
+                            Task { @MainActor in self.liveStarts.append(begun) }
                             if let stored = store.find(keys[index]) {
                                 show(index, .wave, 1, "音声を生成中")
                                 try emit(stored)
@@ -480,6 +525,7 @@ final class AppModel: ObservableObject {
                 if let spc = planner.measuredSecondsPerCharacter() { defaults.set(String(spc), forKey: "live_spc") }
                 try? FileManager.default.removeItem(at: folder)
                 finishReading(file: saved, text: spoken, title: title)
+                addToLibrary(file: saved, text: spoken, key: key)
                 publish(SentenceProgress(index: sentences.count, count: sentences.count, stage: nil, fraction: 1), message: "生成完了" + note())
                 status = "音声を生成しました。" + (reading.listened ? "再生を続けています" : "最初から聞けます") + "（同じ条件では保存済みの音声を再利用できます）"
             } catch {
@@ -508,7 +554,8 @@ final class AppModel: ObservableObject {
 
     private func finishReading(file: URL, text spoken: String, title: String) {
         lastAudio = file
-        lastAudioTitle = String(spoken.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        lastAudioTitle = title
+        currentEntryId = readings.byAudio(file)?.id
         defaults.set(file.lastPathComponent, forKey: "last_audio_name")
         defaults.set(file.deletingLastPathComponent().lastPathComponent, forKey: "last_audio_folder")
         defaults.set(lastAudioTitle, forKey: "last_audio_title")
@@ -543,6 +590,7 @@ final class AppModel: ObservableObject {
         liveChanged()
         if let livePlayer {
             ticks += 1
+            publishLiveNowPlaying(reading, livePlayer)
             if ticks % 8 == 0 || livePlayer.paused { saveLivePosition() }
             if livePlayer.ended {
                 positions.clear(livePositionKey(reading))
@@ -575,6 +623,7 @@ final class AppModel: ObservableObject {
         let start = positions.get(livePositionKey(reading)).map { min($0 * AudioDsp.sampleRate / 1000, reading.samples) } ?? 0
         do {
             livePlayer = try LivePlayer(reading: reading, start: start) { [weak self] in Task { @MainActor in self?.liveTick += 1 } }
+            livePlayer?.rate = Float(playbackSpeed)
             reading.listened = true
             livePlayer?.play()
         } catch { status = "音声を再生できませんでした" }
@@ -648,14 +697,30 @@ final class AppModel: ObservableObject {
                     return pieces
                 }
                 let target = paths.edited.appendingPathComponent("\(UUID().uuidString).wav")
-                let updated = try SentenceTimeline.splice(source: source, timeline: timeline, index: index, text: text, seed: seed, audio: audio, target: target)
+                // a library reading is FLAC: the splice copies the other sentences from its WAV
+                var wavSource = source
+                if Flac.isFlac(source) {
+                    wavSource = paths.edited.appendingPathComponent("source-\(UUID().uuidString).wav")
+                    let decoded = wavSource
+                    try await Task.detached { try Flac.toWav(source, decoded) }.value
+                }
+                defer { if wavSource != source { try? FileManager.default.removeItem(at: wavSource) } }
+                let updated = try SentenceTimeline.splice(source: wavSource, timeline: timeline, index: index, text: text, seed: seed, audio: audio, target: target)
                 // older edited copies go (the one in use stays)
                 let files = ((try? FileManager.default.contentsOfDirectory(at: paths.edited, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
                     .filter { $0.pathExtension == "wav" && $0 != target }
                     .sorted { (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) ?? .distantPast >
                               (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) ?? .distantPast }
                 for file in files.dropFirst(Self.remakeKeep - 1) { try? FileManager.default.removeItem(at: file); try? FileManager.default.removeItem(at: SentenceTimeline.file(file)) }
+                let entryId = currentEntryId, readings = self.readings, voiceName = activeVoiceName
                 finishReading(file: target, text: updated.text, title: lastAudioTitle)
+                // the library keeps the reading with the sentence made again
+                let kept = try? await Task.detached { () -> ReadingLibrary.Entry? in
+                    if let entryId, let entry = try readings.replaceAudio(entryId, wav: target, text: updated.text, timeline: updated) { return entry }
+                    return try readings.add(wav: target, text: updated.text, voice: voiceName, key: nil, timeline: updated)
+                }.value
+                if let kept { currentEntryId = kept.id }
+                refreshLibrary()
                 try player.load(target, title: lastAudioTitle)
                 player.seek(to: Double(updated.sentences[index].start) / Double(AudioDsp.sampleRate))
                 player.play()
@@ -753,6 +818,9 @@ final class AppModel: ObservableObject {
         releaseLive(keepPosition: false); live = nil
         player.stop()
         library.clear()
+        readings.clear()
+        libraryEntries = []; currentEntryId = nil
+        setSleep(nil)
         for folder in [paths.synthesisCache, paths.sentenceStore, paths.jobs, paths.edited] { try? FileManager.default.removeItem(at: folder) }
         for folder in [paths.synthesisCache, paths.jobs, paths.edited] { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         for key in ["last_audio_name", "last_audio_folder", "last_audio_title", "playback_positions"] { defaults.removeObject(forKey: key) }
@@ -764,7 +832,7 @@ final class AppModel: ObservableObject {
         lastAudio = nil; lastAudioTitle = ""; voiceConsent = false; promptIndex = 0
         text = "こんにちは。これは、私の声をもとにスマートフォンの中だけで作った音声です。"
         refreshVoices(); refreshClips()
-        status = "録音・登録した声・生成した音声をすべて削除しました"
+        status = "録音・登録した声・生成した音声（ライブラリ）をすべて削除しました"
     }
 
     func deleteModel() {
@@ -774,5 +842,227 @@ final class AppModel: ObservableObject {
         try? FileManager.default.removeItem(at: paths.modelDirectory(profile))
         modelState = .missing
         refreshModelState()
+    }
+
+    // MARK: - the library (the Android app's build 122)
+
+    static let guidePending = "onboarding_pending"
+    static let guideDone = "onboarding_done_v1"
+
+    func refreshLibrary() {
+        if demoScene != nil { return }
+        libraryEntries = readings.list()
+    }
+
+    /// Once: the readings already in the audio cache are copied into the library.
+    private func importCacheOnce() {
+        if demoScene != nil || defaults.bool(forKey: "library_imported_v1") { return }
+        let readings = self.readings, cache = paths.synthesisCache, last = lastAudio, lastText = timeline?.text
+        Task {
+            _ = await Task.detached { ReadingLibrary.importCache(readings, cache: cache, lastAudio: last, lastText: lastText) }.value
+            defaults.set(true, forKey: "library_imported_v1")
+            refreshLibrary()
+            if let lastAudio { currentEntryId = readings.byAudio(lastAudio)?.id ?? readings.list().first(where: { $0.key == lastAudio.deletingPathExtension().lastPathComponent })?.id }
+        }
+    }
+
+    /// A finished reading goes into the library (as lossless FLAC, made after the generation, so listening is not delayed).
+    private func addToLibrary(file: URL, text: String, key: String?) {
+        let readings = self.readings, voice = activeVoiceName, timeline = SentenceTimeline.read(file)
+        Task {
+            let entry = try? await Task.detached { try readings.add(wav: file, text: text, voice: voice, key: key, timeline: timeline) }.value
+            refreshLibrary()
+            if let entry, lastAudio == file { currentEntryId = entry.id }
+        }
+    }
+
+    var currentEntry: ReadingLibrary.Entry? { libraryEntries.first { $0.id == currentEntryId } }
+
+    var libraryBytes: Int64 { libraryEntries.reduce(0) { $0 + $1.bytes } }
+    var librarySeconds: Double { Double(libraryEntries.reduce(0) { $0 + $1.durationMs }) / 1000 }
+
+    /// Plays a library reading in the normal player, from where the user stopped listening.
+    func openEntry(_ entry: ReadingLibrary.Entry, play: Bool = true) {
+        if let reading = live {
+            guard reading.finished else { status = "生成中は、ライブラリの音声を再生できません"; return }
+            reading.dismissed = true; releaseLive()
+        }
+        let url = readings.audio(entry)
+        lastAudio = url
+        lastAudioTitle = entry.title
+        currentEntryId = entry.id
+        defaults.set(url.lastPathComponent, forKey: "last_audio_name")
+        defaults.set(url.deletingLastPathComponent().lastPathComponent, forKey: "last_audio_folder")
+        defaults.set(entry.title, forKey: "last_audio_title")
+        timeline = readings.timeline(entry)
+        do {
+            try player.load(url, title: entry.title)
+            if let ms = positions.get(Self.positionKey(url)) { player.seek(to: Double(ms) / 1000) }
+            if play { player.play() }
+        } catch { status = "音声を再生できませんでした" }
+    }
+
+    func renameEntry(_ id: String, to title: String) {
+        guard let entry = readings.rename(id, to: title) else { return }
+        if id == currentEntryId { lastAudioTitle = entry.title; defaults.set(entry.title, forKey: "last_audio_title") }
+        refreshLibrary()
+    }
+
+    func setLater(_ id: String, _ later: Bool) { readings.setLater(id, later); refreshLibrary() }
+
+    func deleteEntry(_ id: String) {
+        guard let entry = readings.find(id) else { return }
+        let url = readings.audio(entry)
+        if lastAudio == url {
+            player.stop()
+            lastAudio = nil; lastAudioTitle = ""; timeline = nil; currentEntryId = nil
+            for key in ["last_audio_name", "last_audio_folder", "last_audio_title"] { defaults.removeObject(forKey: key) }
+        }
+        positions.clear(Self.positionKey(url))
+        // the same audio in the cache goes too (it would come back as a reused reading otherwise)
+        if let key = entry.key { try? FileManager.default.removeItem(at: paths.synthesisCache.appendingPathComponent("\(key).wav")) }
+        readings.delete(id)
+        refreshLibrary()
+    }
+
+    func addBookmark(note: String) {
+        guard let id = currentEntryId else { return }
+        readings.addBookmark(id, ms: Int(player.position * 1000), note: note)
+        refreshLibrary()
+    }
+
+    func editBookmark(index: Int, note: String) { if let id = currentEntryId { readings.editBookmark(id, index: index, note: note); refreshLibrary() } }
+    func removeBookmark(index: Int) { if let id = currentEntryId { readings.removeBookmark(id, index: index); refreshLibrary() } }
+
+    /// The audio as a WAV named after the reading (share and save to Files keep WAV, as in the Android app).
+    func exportWav(entry: ReadingLibrary.Entry? = nil) async -> URL? {
+        let source = entry.map { readings.audio($0) } ?? lastAudio
+        guard let source else { return nil }
+        let name = ReadingName.file(entry?.title ?? lastAudioTitle)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("share-\(UUID().uuidString)", isDirectory: true)
+        let target = folder.appendingPathComponent(name)
+        do {
+            try await Task.detached {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                if Flac.isFlac(source) { try Flac.toWav(source, target) } else { try FileManager.default.copyItem(at: source, to: target) }
+            }.value
+            return target
+        } catch { status = "音声を書き出せませんでした"; return nil }
+    }
+
+    // MARK: - player: speed, sentences, sleep timer
+
+    private func applySpeed() {
+        player.rate = Float(playbackSpeed)
+        livePlayer?.rate = Float(playbackSpeed)
+    }
+
+    /// Sentence starts (ms) of what is being heard: the live reading's or the normal player's timeline.
+    var sentenceStartsMs: [Int] {
+        if liveShown != nil { return liveStarts.map { $0 * 1000 / AudioDsp.sampleRate } }
+        return timeline.map(PlayerControls.startsMs) ?? []
+    }
+
+    var sentenceTexts: [String] {
+        if liveShown != nil { return readingSentences.isEmpty ? (timeline?.sentences.map(\.text) ?? []) : readingSentences }
+        return timeline?.sentences.map(\.text) ?? []
+    }
+
+    private var positionMs: Int {
+        if liveShown != nil { return Int((livePlayer?.positionSeconds ?? 0) * 1000) }
+        return Int(player.position * 1000)
+    }
+
+    /// The sentence being heard (the full text in the player marks it).
+    var heardSentence: Int? { PlayerControls.index(starts: sentenceStartsMs, positionMs: positionMs) }
+
+    /// One sentence on (1) or back (-1), as track buttons do; without sentences, 10 seconds.
+    func stepSentence(_ direction: Int) {
+        let starts = sentenceStartsMs
+        if let reading = liveShown {
+            guard let to = PlayerControls.target(starts: starts, positionMs: positionMs, direction: direction),
+                  Double(to) / 1000 <= reading.availableSeconds else { return }
+            if livePlayer == nil { listenLive() }
+            seekLive(Double(to) / 1000)
+            return
+        }
+        guard !starts.isEmpty else { player.skip(direction > 0 ? 10 : -10); return }
+        guard let to = PlayerControls.target(starts: starts, positionMs: positionMs, direction: direction) else { return }
+        player.seek(to: Double(to) / 1000)
+    }
+
+    /// Plays from sentence [index] (a tap on the full text).
+    func playSentence(_ index: Int) {
+        let starts = sentenceStartsMs
+        guard starts.indices.contains(index) else { return }
+        let seconds = Double(starts[index]) / 1000
+        if let reading = liveShown {
+            guard seconds <= reading.availableSeconds else { return }
+            if livePlayer == nil { listenLive() }
+            seekLive(seconds); livePlayer?.play(); liveTick += 1
+            return
+        }
+        openLastAudio()
+        player.seek(to: seconds)
+        if !player.isPlaying { player.play() }
+    }
+
+    /// The sleep timer: [minutes] from now, 0 at the end of the sentence being heard, nil off.
+    func setSleep(_ minutes: Int?) {
+        sleepTicker?.invalidate(); sleepTicker = nil
+        sleepDeadline = nil; sleepAtSentenceEnd = false; sleepLabel = nil
+        guard let minutes else { return }
+        if minutes == 0 { sleepAtSentenceEnd = true } else { sleepDeadline = Date().addingTimeInterval(Double(minutes) * 60) }
+        updateSleepLabel()
+        sleepTicker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in Task { @MainActor in self?.sleepTick() } }
+    }
+
+    private var sleepEndMs: Int?
+
+    private func updateSleepLabel() {
+        if sleepAtSentenceEnd { sleepLabel = "この文の終わりで停止"; return }
+        guard let sleepDeadline else { sleepLabel = nil; return }
+        let left = max(0, sleepDeadline.timeIntervalSinceNow)
+        sleepLabel = "あと\(clock(left))で停止"
+    }
+
+    private func sleepTick() {
+        if sleepAtSentenceEnd {
+            let starts = sentenceStartsMs
+            if sleepEndMs == nil { sleepEndMs = PlayerControls.sentenceEndMs(starts: starts, positionMs: positionMs) ?? Int.max }
+            let playing = livePlayer?.playing ?? player.isPlaying
+            // the last sentence: playback ends by itself
+            if playing, let end = sleepEndMs, positionMs >= end { pauseEverything(); sleepEndMs = nil; setSleep(nil) }
+            return
+        }
+        updateSleepLabel()
+        if let sleepDeadline, Date() >= sleepDeadline { pauseEverything(); setSleep(nil) }
+    }
+
+    private func pauseEverything() {
+        if let livePlayer, livePlayer.playing { livePlayer.pause(); saveLivePosition(); liveTick += 1 }
+        if player.isPlaying { player.pause() }
+        status = "スリープタイマーで停止しました"
+    }
+
+    private func publishLiveNowPlaying(_ reading: LiveReading, _ livePlayer: LivePlayer) {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: reading.title,
+            MPMediaItemPropertyArtist: "超すご変声機くん",
+            MPMediaItemPropertyPlaybackDuration: reading.totalSeconds(),
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: livePlayer.positionSeconds,
+            MPNowPlayingInfoPropertyPlaybackRate: livePlayer.playing ? playbackSpeed : 0.0,
+        ]
+    }
+
+    // MARK: - the guide
+
+    func openGuide() { guidePage = 0; showGuide = true }
+
+    func closeGuide() {
+        defaults.set(true, forKey: Self.guideDone)
+        defaults.removeObject(forKey: Self.guidePending)
+        guidePage = 0
+        showGuide = false
     }
 }

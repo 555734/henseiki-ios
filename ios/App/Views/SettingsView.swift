@@ -20,6 +20,11 @@ struct SettingsView: View {
                     }
                 }
                 Card {
+                    Text("使い方").font(.system(size: 16, weight: .bold)).foregroundColor(Palette.ink)
+                    Text("準備・声の登録・読み上げの3ステップを、4ページで案内します。").font(.system(size: 14)).foregroundColor(Palette.muted)
+                    Button("使い方を見る") { dismiss(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { model.openGuide() } }.buttonStyle(PillButtonStyle())
+                }
+                Card {
                     Text("声").font(.system(size: 16, weight: .bold)).foregroundColor(Palette.ink)
                     Text(model.voiceReady ? "使用中：\(model.activeVoiceName)" : "まだ声が登録されていません").font(.system(size: 14)).foregroundColor(Palette.muted)
                     NavigationLink { VoiceView() } label: { Text("声を追加する") }.buttonStyle(PillButtonStyle()).disabled(model.isBusy || !model.modelReady)
@@ -39,7 +44,7 @@ struct SettingsView: View {
                 }
                 Card {
                     Text("データの管理").font(.system(size: 16, weight: .bold)).foregroundColor(Palette.ink)
-                    Button("録音・声・生成音声をすべて削除") { confirmDeleteData = true }.buttonStyle(PillButtonStyle()).disabled(model.isBusy)
+                    Button("録音・声・生成音声（ライブラリ）をすべて削除") { confirmDeleteData = true }.buttonStyle(PillButtonStyle()).disabled(model.isBusy)
                     Button("モデルを削除") { confirmDeleteModel = true }.buttonStyle(PillButtonStyle()).disabled(model.isBusy || !model.modelReady)
                 }
             }
@@ -51,7 +56,7 @@ struct SettingsView: View {
         .confirmationDialog("録音・声・生成音声をすべて削除しますか？", isPresented: $confirmDeleteData, titleVisibility: .visible) {
             Button("すべて削除", role: .destructive) { model.deleteAllData() }
             Button("キャンセル", role: .cancel) {}
-        } message: { Text("録音、登録した声、生成した音声、入力途中の文章を削除します。ダウンロード済みのモデルと、保存したファイルは消えません。") }
+        } message: { Text("録音、登録した声、生成した音声（ライブラリを含む）、入力途中の文章を削除します。ダウンロード済みのモデルと、ファイルに保存した音声は消えません。") }
         .confirmationDialog("モデルを削除しますか？", isPresented: $confirmDeleteModel, titleVisibility: .visible) {
             Button("削除", role: .destructive) { model.deleteModel() }
             Button("キャンセル", role: .cancel) {}
