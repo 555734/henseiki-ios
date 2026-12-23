@@ -1,0 +1,23 @@
+name: iOS 1.1 (113) release notes and submit for review
+# The user asked on 2026-12-24 (「審査に出して」) after build 113 reached TestFlight.
+on:
+  push:
+    branches: [release/ios-1.1]
+    paths: ['.github/workflows/asc-submit-1.1.yml']
+permissions:
+  contents: read
+concurrency:
+  group: asc-6833313915
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q "PyJWT[crypto]==2.10.1"
+      - name: Version 1.1, build 113, release notes, submit
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: python3 scripts/asc_submit_11.py
