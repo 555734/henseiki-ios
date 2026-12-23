@@ -16,6 +16,13 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+      - name: Use Xcode 26 (App Store Connect takes only iOS 26 SDK builds)
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          test -n "$X" || { echo "no Xcode 26 on this runner"; exit 1; }
+          sudo xcode-select -s "$X"
+          xcodebuild -version
       - name: Core tests
         run: swift test --package-path ios
       - name: Generate the Xcode project
