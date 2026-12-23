@@ -126,7 +126,11 @@ struct LibraryView: View {
 
     private func play(_ entry: ReadingLibrary.Entry) {
         model.openEntry(entry)
-        if model.currentEntryId == entry.id { dismiss(); openPlayer() } else { message = model.status }
+        if model.currentEntryId == entry.id {
+            dismiss()
+            // the player opens once this sheet has gone
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { openPlayer() }
+        } else { message = model.status }
     }
 
     private func share(_ entry: ReadingLibrary.Entry) {

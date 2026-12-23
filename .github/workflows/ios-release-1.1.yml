@@ -1,0 +1,62 @@
+name: iOS release 1.1 (113) (sign + upload to App Store Connect, then TestFlight)
+# Runs on pushes that change this file. 1.1: the Android app's builds 112-137 (library, player tools, guide, v5 engine).
+
+# Signs with Apple's cloud-managed signing, using an App Store Connect API key, and uploads the build.
+# Needs three repository secrets: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (the .p8 file contents).
+on:
+  push:
+    branches: [release/ios-1.1]
+    paths: ['.github/workflows/ios-release-1.1.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core tests
+        run: swift test --package-path ios
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+      - name: Write the API key
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8"
+      - name: Archive (cloud signing)
+        run: |
+          cd ios
+          xcodebuild archive -project VoiceClone.xcodeproj -scheme VoiceClone -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/VoiceClone.xcarchive" \
+            DEVELOPMENT_TEAM=6TGM565HX8 CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION=113 \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8" \
+            -authenticationKeyID "${{ secrets.ASC_KEY_ID }}" -authenticationKeyIssuerID "${{ secrets.ASC_ISSUER_ID }}"
+      - name: Remove the static onnxruntime framework copy (it is already linked into the app)
+        run: |
+          APP="$RUNNER_TEMP/VoiceClone.xcarchive/Products/Applications/VoiceClone.app"
+          ls -la "$APP/Frameworks" || true
+          rm -rf "$APP/Frameworks/onnxruntime.framework"
+          rmdir "$APP/Frameworks" 2>/dev/null || true
+          otool -L "$APP/VoiceClone" | grep -i onnx || echo "no dynamic onnxruntime reference"
+      - name: Export and upload to App Store Connect
+        run: |
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>6TGM565HX8</string>
+            <key>signingStyle</key><string>automatic</string>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/VoiceClone.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_${{ secrets.ASC_KEY_ID }}.p8" \
+            -authenticationKeyID "${{ secrets.ASC_KEY_ID }}" -authenticationKeyIssuerID "${{ secrets.ASC_ISSUER_ID }}"
