@@ -1,5 +1,5 @@
 name: iOS release 1.1 (113) (sign + upload to App Store Connect, then TestFlight)
-# Runs on pushes that change this file. 1.1: the Android app's builds 112-137 (library, player tools, guide, v5 engine).
+# Runs on pushes that change this file (2026-12-24 run 4). 1.1: the Android app's builds 112-137 (library, player tools, guide, v5 engine).
 
 # Signs with Apple's cloud-managed signing, using an App Store Connect API key, and uploads the build.
 # Needs three repository secrets: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (the .p8 file contents).
