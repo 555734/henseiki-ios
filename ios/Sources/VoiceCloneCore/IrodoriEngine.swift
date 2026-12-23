@@ -49,12 +49,14 @@ public final class IrodoriEngine {
     public func enroll(clips48k: [[Float]], cancelled: () -> Bool = { false }, log: (String) -> Void = { _ in }) throws -> Voice {
         var latents = [[Float]]()
         var frames = 0
+        // nothing past the first 120 s of latent is used (below), so later audio is not encoded (Android build 136)
+        let most = 120 * AudioDsp.sampleRate / hop
         for (i, raw) in clips48k.enumerated() {
             if cancelled() { throw EngineError.cancelled }
+            if frames >= most { break }
             let wav = AudioDsp.reflectPad(AudioDsp.normalizeLoudness(raw), hop: hop)
-            let outputs = try runner.run("dacvae_encode", inputs: ["waveform": .float(wav, [1, 1, wav.count])])
-            guard let latent = outputs.first?.tensor else { throw EngineError.message("dacvae_encode の出力がありません") }
-            latents.append(latent.floats); frames += latent.dim(1)
+            let latent = try encodeWave(wav, need: most - frames, cancelled: cancelled)
+            latents.append(latent); frames += latent.count / latentSize
             log("参照 \(i + 1)/\(clips48k.count) をエンコード")
         }
         done("dacvae_encode")
@@ -76,6 +78,58 @@ public final class IrodoriEngine {
         done("speaker_encoder")
         let seconds = Float(clips48k.reduce(0) { $0 + $1.count }) / Float(AudioDsp.sampleRate)
         return Voice(state: state.floats, len: state.dim(1), mask: mask.floats, refSeconds: seconds)
+    }
+
+    /// The Android app's build 136 (the user: 「新しく声を登録しようとしたらスマホが落ちます」): the encoder's memory grows with
+    /// the recording (desktop: 30 s 1.7 GB, 60 s 3.3 GB), and 「自由に話す」 records one clip. A recording longer than
+    /// [encodeCore] + 2 [encodeMargin] frames is encoded in windows; each keeps only its core, whose frames are at least
+    /// [encodeMargin] frames (1 s) from the window's cut edges (the encoder sees 6 frames to either side), so only rounding
+    /// differs from one pass over the whole recording. Shorter recordings run as before.
+    func encodeWave(_ wav: [Float], need: Int = Int.max, cancelled: () -> Bool = { false }) throws -> [Float] {
+        let windows = Self.encoderWindows(samples: wav.count, hop: hop)
+        if windows.count == 1 { return try encodeOnePass(wav) }
+        var out = [Float]()
+        var kept = 0
+        for w in windows {
+            if kept >= need { break }
+            if cancelled() { throw EngineError.cancelled }
+            let latent = try encodeOnePass(Array(wav[w.start..<w.end]))
+            guard latent.count >= w.keepTo * latentSize else { throw EngineError.message("エンコードの長さが合いません") }
+            out += latent[(w.keepFrom * latentSize)..<(w.keepTo * latentSize)]
+            kept += w.keepTo - w.keepFrom
+        }
+        return out
+    }
+
+    private func encodeOnePass(_ wav: [Float]) throws -> [Float] {
+        let outputs = try runner.run("dacvae_encode", inputs: ["waveform": .float(wav, [1, 1, wav.count])])
+        guard let latent = outputs.first?.tensor else { throw EngineError.message("dacvae_encode の出力がありません") }
+        return latent.floats
+    }
+
+    /// The encoder's window core (10 s) and the context on each cut side (1 s), in latent frames.
+    public static let encodeCore = 250
+    public static let encodeMargin = 25
+
+    /// One encoder call: samples [start, end) of the padded recording, of whose output frames [keepFrom, keepTo) are kept.
+    public struct EncoderWindow: Equatable {
+        public let start: Int, end: Int, keepFrom: Int, keepTo: Int
+    }
+
+    /// The windows for a padded recording of [samples] (a multiple of [hop]): one over everything up to [encodeCore] +
+    /// 2 [encodeMargin] frames; above, equal cores of at most [encodeCore] frames with up to [encodeMargin] frames of
+    /// context on both sides. The kept frames cover every frame once, in order (as the Android app's `encoderWindows`).
+    public static func encoderWindows(samples: Int, hop: Int) -> [EncoderWindow] {
+        precondition(samples > 0 && samples % hop == 0)
+        let frames = samples / hop
+        if frames <= encodeCore + 2 * encodeMargin { return [EncoderWindow(start: 0, end: samples, keepFrom: 0, keepTo: frames)] }
+        let n = (frames + encodeCore - 1) / encodeCore
+        let bounds = (0...n).map { (Int64($0) * Int64(frames) + Int64(n / 2)) / Int64(n) }.map { Int($0) }
+        return (0..<n).map { i in
+            let from = max(0, bounds[i] - encodeMargin)
+            let to = min(frames, bounds[i + 1] + encodeMargin)
+            return EncoderWindow(start: from * hop, end: to * hop, keepFrom: bounds[i] - from, keepTo: bounds[i + 1] - from)
+        }
     }
 
     // MARK: - synthesis

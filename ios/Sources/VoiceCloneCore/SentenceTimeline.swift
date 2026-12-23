@@ -45,7 +45,7 @@ public struct SentenceTimeline: Equatable {
 
     public static func file(_ wav: URL) -> URL { URL(fileURLWithPath: wav.path + ".sentences.json") }
 
-    /// The timeline of [wav], only if it fits its audio.
+    /// The timeline of [wav] (a WAV, or a library FLAC), only if it fits its audio.
     public static func read(_ wav: URL) -> SentenceTimeline? {
         guard let data = try? Data(contentsOf: file(wav)),
               let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -58,8 +58,8 @@ public struct SentenceTimeline: Equatable {
                   let start = (s["start"] as? NSNumber)?.intValue, let end = (s["end"] as? NSNumber)?.intValue else { return nil }
             sentences.append(Sentence(text: text, seed: seed, start: start, end: end))
         }
-        let size = ((try? FileManager.default.attributesOfItem(atPath: wav.path)[.size]) as? NSNumber)?.intValue ?? 0
-        let samples = (size - 44) / 2
+        // a WAV's samples from its length, a library FLAC's from its STREAMINFO
+        let samples = Int(Flac.samples(wav) ?? -1)
         guard let first = sentences.first, let last = sentences.last, first.start == 0, last.end == samples,
               zip(sentences, sentences.dropFirst()).allSatisfy({ $0.end == $1.start }) else { return nil }
         return SentenceTimeline(profile: profile, steps: steps, voice: voice, sentences: sentences)

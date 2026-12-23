@@ -49,6 +49,8 @@ jobs:
           zip -qry VoiceClone-unsigned.ipa Payload
           shasum -a 256 VoiceClone-unsigned.ipa | tee VoiceClone-unsigned.ipa.sha256
       - name: Publish as a pre-release
+        # release branches are checked only; their builds go to App Store Connect from their own workflow
+        if: ${{ !startsWith(github.ref, 'refs/heads/release/') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

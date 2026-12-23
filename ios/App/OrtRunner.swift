@@ -76,6 +76,9 @@ final class OrtRunner: GraphRunner {
         defer { Ort.api.ReleaseSessionOptions!(options) }
         try Ort.check(Ort.api.SetIntraOpNumThreads!(options, Int32(threads)))
         try Ort.check(Ort.api.SetSessionGraphOptimizationLevel!(options, ORT_ENABLE_ALL))
+        // the voice encoder runs on recordings of many lengths: without the arena its memory does not keep growing
+        // (the Android app's build 136; the computation and its output are the same)
+        if name == "dacvae_encode" { try Ort.check(Ort.api.DisableCpuMemArena!(options)) }
         var handle: OpaquePointer?
         try Ort.check(Ort.api.CreateSession!(env, modelURL(name).path, options, &handle))
         let created = Session(handle: handle!,
