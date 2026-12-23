@@ -91,7 +91,8 @@ final class SpeedSettingsTests: XCTestCase {
         }
         XCTAssertTrue(try Light8Check.measure(runner: Timed(noise: 0.01, slow: 0.3), fp32: "light", int8: "light8").adopted)
         XCTAssertFalse(try Light8Check.measure(runner: Timed(noise: 0.2, slow: 0.3), fp32: "light", int8: "light8").adopted, "too far from FP32")
-        XCTAssertFalse(try Light8Check.measure(runner: Timed(noise: 0.01, slow: 1.0), fp32: "light", int8: "light8").adopted, "not faster")
+        // slower, not equal: equal sleeps can look 10% apart on a busy runner (macOS Intel, 2026-12-24)
+        XCTAssertFalse(try Light8Check.measure(runner: Timed(noise: 0.01, slow: 1.5), fp32: "light", int8: "light8").adopted, "not faster")
     }
 }
 
